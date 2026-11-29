@@ -30,7 +30,7 @@ Requires Python 3.9+ for the cloud providers. **Local OCR needs Python 3.11+** (
 # Arch / Hyprland
 sudo pacman -S grim slurp
 
-git clone https://github.com/rudraaaaa-05/text_ocr_scanner
+git clone https://github.com/roger-05/text_ocr_scanner
 cd text_ocr_scanner
 ./run.sh          # Windows: run.bat
 ```
