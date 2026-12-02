@@ -5,7 +5,9 @@ import csv
 import gzip
 import hashlib
 import html
+import http.client
 import io
+import itertools
 import json
 import math
 import os
@@ -23,18 +25,23 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import NamedTuple
 
+from ocr_dict_text import (
+    fold_latin, german_digraphs, latin_index_forms, latin_query_variants, latin_tokens, looks_like_pinyin, optional_helper,
+    pinyin_forms, pinyin_marks, pinyin_query_variants, pinyin_sort_key, tidy_cedict_gloss,
+)
 from ocr_nlp import is_han, is_kana, kata_to_hira, optional_tokenizer
 
 SCHEMA_VERSION = 3
 KINDS = ("vocab", "grammar", "kanji")
-KIND_LABELS = {"vocab": "Vocab", "grammar": "Grammar", "kanji": "Kanji"}
+KIND_LABELS = {"vocab": "Vocab", "grammar": "Grammar", "kanji": "Kanji", "phrase": "Phrases", "hanzi": "Hanzi"}
 PAGE_SIZE = 50
 NOTE_SLOTS = (1, 2)
 RECENTS_KEPT = 100
 SENTENCE_CAP = 400                 # most example sentences collected for one entry
 PROJECT_DIR = Path(__file__).resolve().parent
-SEED_FILE = PROJECT_DIR / "data" / "seed_dictionary.json"
+SEED_FILE = PROJECT_DIR / "data" / "seed_ja.json"
 GRAMMAR_FILE = PROJECT_DIR / "data" / "grammar_jlpt.csv"
+COMMON_ZH_KINDS = ("vocab", "hanzi")
 JLPT_ORDER = ("N5", "N4", "N3", "N2", "N1")                  # easiest first; a grammar entry's rank is its position here
 JLPT_RANK = {lv: i for i, lv in enumerate(JLPT_ORDER)}
 _END = "\U0010ffff"                # sorts after every character: text >= q AND text < q + _END is a prefix match
@@ -51,11 +58,20 @@ class SourceSpec:
     url: str
     license: str
     filenames: tuple          # accepted file names in the source folder, best first
-    group: str                # sources of one group are imported together: "jmdict", "kanjidic", "tatoeba"
+    group: str                # sources of one group are imported together: "jmdict", "kanjidic", "tatoeba", ...
     hint: str = ""
+    fmt: str = ""             # jmdict | kanjidic | tatoeba | links | cedict | wikt | freq  (how the file is checked and read)
+    code: str = ""            # Tatoeba language code, or the Wiktionary language code
+    asset: str = ""           # file name in the source folder and in the mirror, when it is not the last part of url
+    fallback_urls: tuple = ()  # tried after `url`
+    transform: str = ""       # "wikt": the download is streamed, cut down to what the dictionary needs, and gzipped
+
+    @property
+    def asset_name(self) -> str:
+        return self.asset or self.url.rsplit("/", 1)[-1]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, eq=False)
 class LanguageSpec:
     id: str
     name: str
@@ -63,32 +79,118 @@ class LanguageSpec:
     kinds: tuple
     sources: tuple
     groups: tuple             # (group, what it provides) in display order
+    script: str = "ja"        # ja | zh | latin: decides how text is searched, sorted and looked up
+    count_parts: tuple = (("vocab", "words"), ("kanji", "kanji"), ("grammar", "grammar points"))
+    optional_groups: tuple = ()          # a missing optional group does not make the dictionary "partial"
+    tatoeba_keys: tuple = ("tatoeba_jpn", "tatoeba_eng", "tatoeba_links")      # sentences, English, links
+    fts: str = "trigram"      # tokenizer of the example sentence index
+    common_kinds: tuple = ("vocab",)     # kinds that have a "Common only" filter
+    common_top: int = 0       # frequency-list words that count as common (0 = the language has no frequency list)
+    seed_file: str = ""       # file name in data/ of the built-in sample
+    placeholder: str = ""
+    row_label: str = "row"
 
+    @property
+    def flag(self) -> str:
+        return f" --lang {self.id}"
+
+
+def _tatoeba(code: str, label: str) -> tuple:
+    base = f"https://downloads.tatoeba.org/exports/per_language/{code}/"
+    lic = "CC BY 2.0 FR, Tatoeba contributors"
+    return (
+        SourceSpec(f"tatoeba_{code}", f"Tatoeba {label} sentences", f"{base}{code}_sentences.tsv.bz2", lic,
+                   (f"{code}_sentences.tsv", f"{code}_sentences.tsv.bz2", f"{code}_sentences.tsv.gz"), "tatoeba",
+                   fmt="tatoeba", code=code),
+        SourceSpec(f"tatoeba_links_{code}", f"Tatoeba {label}-English links", f"{base}{code}-eng_links.tsv.bz2", lic,
+                   (f"{code}-eng_links.tsv", f"{code}-eng_links.tsv.bz2", f"{code}-eng_links.tsv.gz"), "tatoeba",
+                   fmt="links", code=code),
+    )
+
+
+TATOEBA_ENG = SourceSpec("tatoeba_eng", "Tatoeba English sentences",
+                         "https://downloads.tatoeba.org/exports/per_language/eng/eng_sentences.tsv.bz2",
+                         "CC BY 2.0 FR, Tatoeba contributors",
+                         ("eng_sentences.tsv", "eng_sentences.tsv.bz2", "eng_sentences.tsv.gz"), "tatoeba",
+                         fmt="tatoeba", code="eng")
 
 JAPANESE = LanguageSpec(
     id="ja", name="Japanese", db_name="dictionary.sqlite3", kinds=KINDS,
     sources=(
         SourceSpec("jmdict", "JMdict (English glosses)", "http://ftp.edrdg.org/pub/Nihongo/JMdict_e.gz",
-                   "CC BY-SA 4.0, EDRDG", ("JMdict_e.gz", "JMdict_e", "JMdict_e.xml", "JMdict_e.xml.gz"), "jmdict"),
+                   "CC BY-SA 4.0, EDRDG", ("JMdict_e.gz", "JMdict_e", "JMdict_e.xml", "JMdict_e.xml.gz"), "jmdict",
+                   fmt="jmdict"),
         SourceSpec("kanjidic", "KANJIDIC2", "http://www.edrdg.org/kanjidic/kanjidic2.xml.gz",
-                   "CC BY-SA 4.0, EDRDG", ("kanjidic2.xml.gz", "kanjidic2.xml"), "kanjidic"),
+                   "CC BY-SA 4.0, EDRDG", ("kanjidic2.xml.gz", "kanjidic2.xml"), "kanjidic", fmt="kanjidic"),
         SourceSpec("tatoeba_jpn", "Tatoeba Japanese sentences",
                    "https://downloads.tatoeba.org/exports/per_language/jpn/jpn_sentences.tsv.bz2",
                    "CC BY 2.0 FR, Tatoeba contributors",
-                   ("jpn_sentences.tsv", "jpn_sentences.tsv.bz2", "jpn_sentences.tsv.gz"), "tatoeba"),
-        SourceSpec("tatoeba_eng", "Tatoeba English sentences",
-                   "https://downloads.tatoeba.org/exports/per_language/eng/eng_sentences.tsv.bz2",
-                   "CC BY 2.0 FR, Tatoeba contributors",
-                   ("eng_sentences.tsv", "eng_sentences.tsv.bz2", "eng_sentences.tsv.gz"), "tatoeba"),
+                   ("jpn_sentences.tsv", "jpn_sentences.tsv.bz2", "jpn_sentences.tsv.gz"), "tatoeba", fmt="tatoeba", code="jpn"),
+        TATOEBA_ENG,
         SourceSpec("tatoeba_links", "Tatoeba Japanese-English links",
                    "https://downloads.tatoeba.org/exports/per_language/jpn/jpn-eng_links.tsv.bz2",
                    "CC BY 2.0 FR, Tatoeba contributors",
-                   ("jpn-eng_links.tsv", "jpn-eng_links.tsv.bz2", "jpn-eng_links.tsv.gz"), "tatoeba"),
+                   ("jpn-eng_links.tsv", "jpn-eng_links.tsv.bz2", "jpn-eng_links.tsv.gz"), "tatoeba", fmt="links", code="jpn"),
     ),
     groups=(("jmdict", "vocabulary and meanings"), ("kanjidic", "kanji"), ("tatoeba", "example sentences")),
+    seed_file="seed_ja.json",
 )
-LANGUAGES = {JAPANESE.id: JAPANESE}
+
+_FREQ_URL = "https://raw.githubusercontent.com/hermitdave/FrequencyWords/master/content/2018/{c}/{c}_50k.txt"
+_FREQ_LIC = "CC BY-SA 4.0, hermitdave/FrequencyWords (OpenSubtitles 2018)"
+_KAIKKI = "https://kaikki.org/dictionary/"
+_WIKT_LIC = "CC BY-SA 4.0 and GFDL, Wiktionary contributors (extracted by Wiktextract / kaikki.org)"
+KAIKKI_RAW = _KAIKKI + "raw-wiktextract-data.jsonl.gz"
+
+
+def _wikt(code: str, label: str) -> SourceSpec:
+    return SourceSpec(f"wikt_{code}", f"Wiktionary {label} (English glosses)", f"{_KAIKKI}{label}/kaikki.org-dictionary-{label}.jsonl",
+                      _WIKT_LIC, (f"wikt-{code}.jsonl.gz", f"wikt-{code}.jsonl"), "wikt", fmt="wikt", code=code,
+                      asset=f"wikt-{code}.jsonl.gz", fallback_urls=(KAIKKI_RAW,), transform="wikt")
+
+
+def _freq(code: str, name: str, label: str) -> SourceSpec:
+    fname = f"{name}_50k.txt"
+    return SourceSpec(f"freq_{code}", f"{label} word frequency list", _FREQ_URL.format(c=name), _FREQ_LIC,
+                      (fname,), "freq", fmt="freq", code=code)
+
+
+CHINESE = LanguageSpec(
+    id="zh", name="Chinese", db_name="dictionary_zh.sqlite3", kinds=("vocab", "hanzi"),
+    sources=(
+        SourceSpec("cedict", "CC-CEDICT", "https://www.mdbg.net/chinese/export/cedict/cedict_1_0_ts_utf-8_mdbg.txt.gz",
+                   "CC BY-SA 4.0, CC-CEDICT contributors",
+                   ("cedict_1_0_ts_utf-8_mdbg.txt.gz", "cedict_ts.u8", "cedict_1_0_ts_utf-8_mdbg.txt", "cedict_ts.u8.gz"),
+                   "cedict", fmt="cedict"),
+        *(lambda t: (t[0], TATOEBA_ENG, t[1]))(_tatoeba("cmn", "Mandarin")),
+        _freq("zh", "zh_cn", "Chinese"),
+    ),
+    groups=(("cedict", "vocabulary and meanings"), ("tatoeba", "example sentences"), ("freq", "common-word marking")),
+    script="zh", count_parts=(("vocab", "words"), ("hanzi", "characters")), optional_groups=("freq",),
+    tatoeba_keys=("tatoeba_cmn", "tatoeba_eng", "tatoeba_links_cmn"), common_kinds=("vocab", "hanzi"), common_top=6000,
+    seed_file="seed_zh.json", row_label="pinyin",
+    placeholder="Search words: \u4f60\u597d, n\u01d0 h\u01ceo, ni3hao3, nihao or English",
+)
+
+
+def _european(lid: str, name: str, tcode: str, wname: str, seed: str, ph: str) -> LanguageSpec:
+    t = _tatoeba(tcode, name)
+    return LanguageSpec(
+        id=lid, name=name, db_name=f"dictionary_{lid}.sqlite3", kinds=("vocab", "phrase"),
+        sources=(_wikt(lid, wname), t[0], TATOEBA_ENG, t[1], _freq(lid, lid, name)),
+        groups=(("wikt", "vocabulary and meanings"), ("tatoeba", "example sentences"), ("freq", "common-word marking")),
+        script="latin", count_parts=(("vocab", "words"), ("phrase", "phrases")), optional_groups=("freq",),
+        tatoeba_keys=(f"tatoeba_{tcode}", "tatoeba_eng", f"tatoeba_links_{tcode}"), fts="unicode61", common_top=8000,
+        seed_file=seed, placeholder=ph, row_label="letter")
+
+
+GERMAN = _european("de", "German", "deu", "German", "seed_de.json",
+                   "Search words: Haus, H\u00e4user, gehen, ging, fuer (= f\u00fcr) or English")
+FRENCH = _european("fr", "French", "fra", "French", "seed_fr.json",
+                   "Search words: maison, \u00e9cole, ecole, mangeons or English")
+LANGUAGES = {JAPANESE.id: JAPANESE, CHINESE.id: CHINESE, GERMAN.id: GERMAN, FRENCH.id: FRENCH}
 DEFAULT_LANGUAGE = JAPANESE.id
+SOURCES = {s.key: s for lang in LANGUAGES.values() for s in lang.sources}        # every source file, by key
 
 
 def source_dir() -> Path:
@@ -107,12 +209,13 @@ def find_sources(lang: LanguageSpec = JAPANESE, directory: Path | None = None) -
 
 
 def default_paths(lang: LanguageSpec = JAPANESE):
-    """(dictionary file, user file). $OCR_SCANNER_DICT_DB overrides the dictionary file."""
+    """(dictionary file, user file). $OCR_SCANNER_DICT_DB overrides the Japanese file ($OCR_SCANNER_DICT_DB_ZH, _DE, _FR the others)."""
     from ocr_core import config_dir
     base = config_dir()
-    env = os.environ.get("OCR_SCANNER_DICT_DB", "").strip()
+    env = os.environ.get("OCR_SCANNER_DICT_DB" + ("" if lang.id == "ja" else f"_{lang.id.upper()}"), "").strip()
     db = Path(env).expanduser() if env else base / lang.db_name
-    return db, base / "dictionary_user.sqlite3"
+    user = "dictionary_user.sqlite3" if lang.id == "ja" else f"dictionary_user_{lang.id}.sqlite3"     # notes and recents per language
+    return db, base / user
 
 
 # --------------------------------------------------------------------------------------------------------------
@@ -191,6 +294,21 @@ ALPHA_ROWS = (("あ", "\u3041", "\u304b"), ("か", "\u304b", "\u3055"), ("さ", 
 OTHER_ROW = "other"                                    # latin letters, digits, symbols: anything that is not kana
 ROW_RANGE = {k: (lo, hi) for k, lo, hi in ALPHA_ROWS}
 ROW_KEYS = tuple(k for k, _lo, _hi in ALPHA_ROWS) + (OTHER_ROW,)
+LATIN_ROWS = tuple((c.upper(), c, chr(ord(c) + 1)) for c in "abcdefghijklmnopqrstuvwxyz")      # sort keys are folded, lower case
+
+
+def row_ranges(lang) -> dict:
+    """{row key: (low, high)} on the sort key: kana rows for Japanese, letters A-Z for the other languages."""
+    return ROW_RANGE if lang.script == "ja" else {k: (lo, hi) for k, lo, hi in LATIN_ROWS}
+
+
+def other_bounds(lang) -> tuple:
+    """Sort keys below the first or from the last bound are 'other' (digits, symbols, another script)."""
+    return ("\u3041", "\u30a0") if lang.script == "ja" else ("a", "{")
+
+
+def row_keys(lang) -> tuple:
+    return ROW_KEYS if lang.script == "ja" else tuple(row_ranges(lang)) + (OTHER_ROW,)
 
 
 def norm_key(headword: str) -> str:
@@ -198,25 +316,35 @@ def norm_key(headword: str) -> str:
     return re.sub(r"[〜~～…\.\s・]", "", headword or "").strip()
 
 
-_STRIP_EDGES = " \t\r\n「」『』（）()[]{}<>“”\"'、。，,.！？!?：:；;・*_`"
-
-
-def clean_selection(text: str) -> str:
-    """Selected text from the Capture output or the table preview -> what to look up.
-
-    Table rows look like '| 食べる | たべる | to eat |': a selection that spans cells is reduced to its first cell that
-    holds Japanese. Newlines, bullet marks and surrounding quotes or punctuation are removed."""
-    t = (text or "").replace("\u2029", "\n").replace("\u2028", "\n")
-    if "|" in t:
-        segs = [s.strip() for s in t.split("|") if s.strip()]
-        jp = [s for s in segs if any(is_han(c) or is_kana(c) for c in s)]
-        t = (jp or segs or [""])[0]
-    t = " ".join(t.split())
-    return t.strip(_STRIP_EDGES)[:200]
+_STRIP_EDGES = " \t\r\n\u300c\u300d\u300e\u300f\uff08\uff09()[]{}<>\u201c\u201d\u201e\u2018\u2019\"'\u3001\u3002\uff0c,.\uff01\uff1f!?\uff1a:\uff1b;\u30fb*_`\u300a\u300b\u3010\u3011\u00ab\u00bb\u2026"
 
 
 def has_japanese(s: str) -> bool:
     return any(is_han(c) or is_kana(c) for c in s)
+
+
+def has_text_of(s: str, lang) -> bool:
+    """Does `s` hold writing of this dictionary's language? (Japanese: kana or kanji; Chinese: hanzi; others: letters)"""
+    if lang.script == "ja":
+        return has_japanese(s)
+    if lang.script == "zh":
+        return any(is_han(c) for c in s)
+    return any(c.isalpha() for c in s)
+
+
+def clean_selection(text: str, lang=None) -> str:
+    """Selected text from the Capture output or the table preview -> what to look up.
+
+    Table rows look like '| 食べる | たべる | to eat |': a selection that spans cells is reduced to its first cell that
+    holds text of the dictionary's language. Newlines, bullet marks and surrounding quotes or punctuation are removed."""
+    lang = lang or JAPANESE
+    t = (text or "").replace("\u2029", "\n").replace("\u2028", "\n")
+    if "|" in t:
+        segs = [x.strip() for x in t.split("|") if x.strip()]
+        jp = [x for x in segs if has_text_of(x, lang)]
+        t = (jp or segs or [""])[0]
+    t = " ".join(t.split())
+    return t.strip(_STRIP_EDGES)[:200]
 
 
 def sort_key_for(reading: str, headword: str = "") -> str:
@@ -321,15 +449,17 @@ def create_schema(con: sqlite3.Connection):
 
 
 def add_entry(con: sqlite3.Connection, kind: str, headword: str, reading: str = "", meaning: str = "",
-              extra: dict | None = None, rank: int = 1, freq: int = 99, forms: list | None = None) -> int:
+              extra: dict | None = None, rank: int = 1, freq: int = 99, forms: list | None = None,
+              sort_key: str | None = None, key: str | None = None) -> int:
     """Insert one entry and the forms it can be found by. forms = [(text, role)]; the default is the headword
     (role 0), its normalised key and the reading (role 1, also in hiragana when it is written in katakana)."""
     extra = extra or {}
     cur = con.execute(
         "INSERT INTO entries (kind, headword, key, reading, meaning, extra, rank, freq, sort_key, search_meaning) "
         "VALUES (?,?,?,?,?,?,?,?,?,?)",
-        (kind, headword, norm_key(headword), reading or "", meaning or "", json.dumps(extra, ensure_ascii=False),
-         int(rank), int(freq), sort_key_for(reading, headword), search_meaning_for(extra, meaning)))
+        (kind, headword, norm_key(headword) if key is None else key, reading or "", meaning or "",
+         json.dumps(extra, ensure_ascii=False), int(rank), int(freq),
+         sort_key_for(reading, headword) if sort_key is None else sort_key, search_meaning_for(extra, meaning)))
     eid = cur.lastrowid
     if forms is None:
         forms = [(headword, 0), (norm_key(headword), 0)] + [(r, 1) for r in re.split(r"[、,]", reading or "")]
@@ -345,8 +475,12 @@ def add_entry(con: sqlite3.Connection, kind: str, headword: str, reading: str = 
 
 
 def load_seed(path: Path = SEED_FILE) -> dict:
-    with open(path, encoding="utf-8") as f:
-        return json.load(f)
+    """The built-in sample. A missing file is not an error: the sample is then simply empty."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except FileNotFoundError:
+        return {}
 
 
 _JP_WORD = re.compile(r"^[\u3041-\u3096\u30a1-\u30fa\u30fc\u3005\u3400-\u9fff]+$")      # kana, ー, kanji and nothing else
@@ -441,7 +575,7 @@ def load_grammar_file(path) -> list:
 
 
 def insert_seed(con: sqlite3.Connection, seed: dict, kinds=KINDS, with_sentences: bool = True):
-    """Insert the bundled sample (or any JSON of the same shape: see data/seed_dictionary.json)."""
+    """Insert the bundled sample (or any JSON of the same shape: see data/seed_ja.json)."""
     for kind in kinds:
         for e in seed.get(kind, []):
             extra = {k: v for k, v in e.items() if k not in ("level", "headword", "reading", "meaning")}
@@ -471,19 +605,189 @@ def insert_seed(con: sqlite3.Connection, seed: dict, kinds=KINDS, with_sentences
                         [(s["ja"], s.get("en", "")) for s in seed.get("sentences", [])])
 
 
-def finish_database(con: sqlite3.Connection) -> bool:
+# --------------------------------------------------------------------------------------------------------------
+# Chinese (CC-CEDICT) and German / French (Wiktionary) entries
+# --------------------------------------------------------------------------------------------------------------
+
+PHRASE_POS = frozenset({"phrase", "proverb", "prep_phrase", "adv_phrase", "adj_phrase", "verb_phrase", "idiom", "saying"})
+SKIP_POS = frozenset({"character", "symbol", "punct", "romanization", "diacritic", "letter"})
+WIKT_POS_NAMES = {"adj": "adjective", "adv": "adverb", "conj": "conjunction", "det": "determiner", "intj": "interjection",
+                  "name": "proper noun", "num": "numeral", "postp": "postposition", "prep": "preposition",
+                  "pron": "pronoun", "abbrev": "abbreviation", "prep_phrase": "prepositional phrase",
+                  "adv_phrase": "adverbial phrase", "art": "article"}
+ARTICLES = {"m": "der", "f": "die", "n": "das"}
+
+
+def load_frequency(path, limit: int = 60000) -> dict:
+    """{word: rank} from a 'word count' list (rank 1 = most frequent). Words are lower case."""
+    ranks: dict = {}
+    for line in _lines(path, "Frequency list"):
+        parts = line.strip().lstrip("\ufeff").rsplit(None, 1)
+        if len(parts) != 2 or not parts[1].isdigit():
+            continue
+        ranks.setdefault(parts[0].lower(), len(ranks) + 1)
+        if len(ranks) >= limit:
+            break
+    return ranks
+
+
+def freq_fields(lang, ranks: dict, words) -> tuple:
+    """(rank, freq band) for an entry: rank 0 = common. The best rank among its written forms decides."""
+    best = min((ranks[w.lower()] for w in words if w and w.lower() in ranks), default=None)
+    if best is None:
+        return 1, 99
+    return (0 if best <= lang.common_top else 1), min(99, 1 + (best - 1) // 500)
+
+
+def pos_name(code: str) -> str:
+    return WIKT_POS_NAMES.get(code, (code or "").replace("_", " "))
+
+
+def insert_cedict(con: sqlite3.Connection, lang, records, ranks: dict | None = None) -> dict:
+    """records: {trad, simp, pinyin (numbered, as in the file), glosses, cl}. Adds the words, then one 'hanzi' entry per
+    single character (all its pronunciations together). Returns {"vocab": n, "hanzi": n}."""
+    ranks = ranks or {}
+    hanzi: dict = {}
+    n = 0
+    for r in records:
+        simp, trad, py = r["simp"], r["trad"] or r["simp"], r["pinyin"]
+        marks = pinyin_marks(py)
+        written = [simp] + ([trad] if trad != simp else [])
+        rank, fq = freq_fields(lang, ranks, written)
+        gl = r["glosses"]
+        extra = {"src": "cedict", "kanji": written, "pinyin": py, "senses": [{"pos": [], "gloss": gl}]}
+        if r.get("cl"):
+            extra["cl"] = r["cl"]
+        forms = [(w, 0) for w in written] + [(f, 1) for f in pinyin_forms(py)]
+        add_entry(con, "vocab", simp, marks, "; ".join(gl), extra, rank=rank, freq=fq, forms=forms,
+                  sort_key=pinyin_sort_key(py), key=simp)
+        n += 1
+        if len(simp) == 1:
+            h = hanzi.setdefault(simp, {"trad": [], "readings": {}})
+            if trad != simp and trad not in h["trad"]:
+                h["trad"].append(trad)
+            rd = h["readings"].setdefault(marks, {"py": py, "gloss": []})
+            rd["gloss"].extend([g for g in gl if g not in rd["gloss"]])
+    hn = 0
+    for ch, h in hanzi.items():
+        reads = list(h["readings"].items())
+        written = [ch] + h["trad"]
+        rank, fq = freq_fields(lang, ranks, [ch])
+        senses = [{"pos": [], "gloss": d["gloss"], "reading": m} for m, d in reads]
+        forms = [(w, 0) for w in written] + [(f, 1) for _m, d in reads for f in pinyin_forms(d["py"])]
+        meaning = " | ".join(f"{m}: " + "; ".join(d["gloss"]) for m, d in reads)
+        add_entry(con, "hanzi", ch, "\u3001".join(m for m, _d in reads), meaning,
+                  {"src": "hanzi", "kanji": written, "trad": h["trad"], "senses": senses},
+                  rank=rank, freq=fq, forms=forms, sort_key=pinyin_sort_key(reads[0][1]["py"]), key=ch)
+        hn += 1
+    return {"vocab": n, "hanzi": hn}
+
+
+def _article(word: str, head: str) -> str:
+    """German gender from the headline ('Haus n (strong, ...)' -> 'das'). Empty when it is not clear."""
+    if head.startswith(word + " "):
+        tok = head[len(word) + 1:].split(" ", 1)[0].strip("(),")
+        return ARTICLES.get(tok, "")
+    return ""
+
+
+def insert_wikt(con: sqlite3.Connection, lang, records, ranks: dict | None = None, progress=lambda m: None) -> dict:
+    """records: the slim Wiktionary lines (see slim_wikt_record). Lemmas become entries. Lines that only say 'this is
+    an inflected form of X' ({"w", "o"}) are kept as extra ways to find X."""
+    ranks = ranks or {}
+    con.execute("CREATE TEMP TABLE IF NOT EXISTS pending (form TEXT NOT NULL, lemma TEXT NOT NULL)")
+    batch: list = []
+    seen: dict = {}
+    counts = {"vocab": 0, "phrase": 0, "forms_of": 0}
+    for rec in records:
+        word, pos = rec.get("w"), rec.get("p", "")
+        if not word or pos in SKIP_POS:
+            continue
+        if rec.get("o"):
+            batch.extend((word, lemma) for lemma in rec["o"])
+            counts["forms_of"] += 1
+            if len(batch) >= 50000:
+                con.executemany("INSERT INTO pending VALUES (?, ?)", batch)
+                batch = []
+            continue
+        senses = [{"pos": [], "gloss": [g for g in sn.get("g", []) if g], "tags": sn.get("t", [])} for sn in rec.get("s", [])]
+        senses = [sn for sn in senses if sn["gloss"]]
+        if not senses:
+            continue
+        kind = "phrase" if pos in PHRASE_POS else "vocab"
+        n = seen[(word, pos)] = seen.get((word, pos), 0) + 1
+        reading = pos if n == 1 else f"{pos} {n}"                    # tells entries with the same word and kind of word apart
+        forms_in = [f for f in rec.get("f", []) if f and f != word][:80]
+        rank, fq = freq_fields(lang, ranks, [word] + forms_in)
+        head = rec.get("h", "")
+        extra = {"src": "wikt", "pos": pos, "senses": senses, "forms": forms_in}
+        if head:
+            extra["head"] = head
+        if rec.get("i"):
+            extra["ipa"] = rec["i"]
+        if lang.id == "de" and pos == "noun":
+            art = _article(word, head)
+            if art:
+                extra["article"] = art
+        idx = latin_index_forms(word, lang.id)
+        seen_forms = set(idx)
+        for f in forms_in:
+            for t in dict.fromkeys((fold_latin(f), german_digraphs(f) if lang.id == "de" else "")):
+                if t and (t, 1) not in seen_forms:
+                    seen_forms.add((t, 1))
+                    idx.append((t, 1))
+        meaning = " | ".join("; ".join(sn["gloss"]) for sn in senses)
+        add_entry(con, kind, word, reading, meaning, extra, rank=rank, freq=fq, forms=idx,
+                  sort_key=fold_latin(word), key=fold_latin(word))
+        counts[kind] += 1
+        if (counts["vocab"] + counts["phrase"]) % 50000 == 0:
+            progress(f"  {counts['vocab'] + counts['phrase']:,} entries ...")
+    if batch:
+        con.executemany("INSERT INTO pending VALUES (?, ?)", batch)
+    if counts["forms_of"]:
+        progress("Linking inflected forms ...")
+        con.execute("CREATE INDEX IF NOT EXISTS tmp_headword ON entries(headword)")
+        cur = con.execute("SELECT p.form, e.id FROM pending p JOIN entries e ON e.headword = p.lemma")
+        while True:
+            rows = cur.fetchmany(50000)
+            if not rows:
+                break
+            out = []
+            for form, eid in rows:
+                for t in dict.fromkeys((fold_latin(form), german_digraphs(form) if lang.id == "de" else "")):
+                    if t:
+                        out.append((eid, t, 1))
+            con.executemany("INSERT OR IGNORE INTO forms (entry_id, text, role) VALUES (?,?,?)", out)
+        con.execute("DROP INDEX IF EXISTS tmp_headword")
+    con.execute("DROP TABLE IF EXISTS pending")
+    return counts
+
+
+def insert_sample(con: sqlite3.Connection, lang, seed: dict):
+    """The built-in sample of zh / de / fr: the same records the real importers read, so it goes through the same code."""
+    if lang.script == "zh":
+        insert_cedict(con, lang, seed.get("cedict", []), {w: i + 1 for i, w in enumerate(seed.get("frequency", []))})
+    else:
+        insert_wikt(con, lang, seed.get("wikt", []), {w: i + 1 for i, w in enumerate(seed.get("frequency", []))})
+    con.executemany("INSERT OR IGNORE INTO sentences (ja, en) VALUES (?, ?)",
+                    [(x["ja"], x.get("en", "")) for x in seed.get("sentences", [])])
+
+
+def finish_database(con: sqlite3.Connection, fts: str = "trigram") -> bool:
     """Create the indexes (after the bulk inserts, which is faster) and the sentence search index.
     Returns True when the full text index for sentences could be built."""
     con.executescript(INDEXES)
-    return build_sentence_index(con)
+    return build_sentence_index(con, fts)
 
 
-def build_sentence_index(con: sqlite3.Connection) -> bool:
-    """FTS5 with the trigram tokenizer finds any 3+ character substring of a Japanese sentence quickly. Older SQLite
-    builds do not have it; lookups then use a plain scan (slower, same results)."""
+def build_sentence_index(con: sqlite3.Connection, fts: str = "trigram") -> bool:
+    """FTS5 with the trigram tokenizer finds any 3+ character substring of a Japanese or Chinese sentence quickly; German
+    and French use the word tokenizer (whole words, accents ignored). Older SQLite builds do not have FTS5; lookups then
+    use a plain scan (slower, same results). The column is called `ja` in every language (kept for old files)."""
     con.execute("DROP TABLE IF EXISTS sentences_fts")
+    tok = "unicode61 remove_diacritics 2" if fts == "unicode61" else "trigram"
     try:
-        con.execute("CREATE VIRTUAL TABLE sentences_fts USING fts5(ja, tokenize='trigram')")
+        con.execute(f"CREATE VIRTUAL TABLE sentences_fts USING fts5(ja, tokenize='{tok}')")
     except sqlite3.OperationalError:
         return False
     con.execute("INSERT INTO sentences_fts (rowid, ja) SELECT id, ja FROM sentences")
@@ -508,19 +812,28 @@ def read_meta(con: sqlite3.Connection) -> dict:
 
 def compute_counts(con: sqlite3.Connection) -> dict:
     c = {k: n for k, n in con.execute("SELECT kind, COUNT(*) FROM entries GROUP BY kind")}
-    return {"vocab": c.get("vocab", 0), "grammar": c.get("grammar", 0), "kanji": c.get("kanji", 0),
-            "sentences": con.execute("SELECT COUNT(*) FROM sentences").fetchone()[0]}
+    out = {"vocab": c.get("vocab", 0), "grammar": c.get("grammar", 0), "kanji": c.get("kanji", 0)}
+    out.update({k: n for k, n in c.items() if k not in out})                 # phrase, hanzi ...
+    out["sentences"] = con.execute("SELECT COUNT(*) FROM sentences").fetchone()[0]
+    out["common"] = con.execute("SELECT COUNT(*) FROM entries WHERE rank = 0 AND kind IN ('vocab','hanzi','phrase')").fetchone()[0]
+    return out
 
 
-def build_sample_database(con: sqlite3.Connection):
+def build_sample_database(con: sqlite3.Connection, lang=None):
     """The small bundled sample (a few dozen entries). Marked source='sample' so the UI never presents it as the
     full dictionary."""
+    lang = lang or JAPANESE
     create_schema(con)
-    insert_seed(con, load_seed())
-    finish_database(con)
+    seed = load_seed(PROJECT_DIR / "data" / lang.seed_file) if lang.seed_file else {}
+    if lang.id == "ja":
+        insert_seed(con, seed)
+    else:
+        insert_sample(con, lang, seed)
+    finish_database(con, lang.fts)
+    set_meta(con, "fts_tokenizer", lang.fts)
     set_meta(con, "schema_version", str(SCHEMA_VERSION))
-    set_meta(con, "dictionary_id", JAPANESE.id)
-    set_meta(con, "dictionary_name", JAPANESE.name)
+    set_meta(con, "dictionary_id", lang.id)
+    set_meta(con, "dictionary_name", lang.name)
     set_meta(con, "source", "sample")
     set_meta(con, "imported_at", time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
     set_meta(con, "sources", {})
@@ -555,7 +868,7 @@ def _connect_ro(path: Path) -> sqlite3.Connection:
 
 
 def build_command(lang: LanguageSpec = JAPANESE, found: dict | None = None) -> str:
-    return "python ocr_dict.py"          # detects the files in the source folder by itself
+    return "python ocr_dict.py" + lang.flag          # detects the files in the source folder by itself
 
 
 def full_build_command(lang: LanguageSpec = JAPANESE, directory: Path | None = None) -> str:
@@ -566,9 +879,10 @@ def full_build_command(lang: LanguageSpec = JAPANESE, directory: Path | None = N
         pass
     flags = {"jmdict": "--jmdict", "kanjidic": "--kanjidic", "tatoeba_jpn": "--tatoeba-jpn",
              "tatoeba_eng": "--tatoeba-eng", "tatoeba_links": "--tatoeba-links"}
-    parts = ["python ocr_dict.py"]
-    for s in lang.sources:
-        parts.append(f"{flags[s.key]} {(d / s.filenames[0]).as_posix()}")
+    parts = ["python ocr_dict.py" + lang.flag]
+    for sp in lang.sources:
+        parts.append(f"{flags[sp.key]} {(d / sp.filenames[0]).as_posix()}" if sp.key in flags
+                     else f"--src {sp.key}={(d / sp.filenames[0]).as_posix()}")
     return " \\\n    ".join(parts)
 
 
@@ -577,7 +891,7 @@ def _missing_groups(lang: LanguageSpec, sources: dict) -> list:
     for s in lang.sources:
         if s.key in sources:
             have.add(s.group)
-    return [g for g, _what in lang.groups if g not in have]
+    return [g for g, _what in lang.groups if g not in have and g not in lang.optional_groups]
 
 
 def inspect_db(path, lang: LanguageSpec = JAPANESE, directory: Path | None = None) -> DictStatus:
@@ -588,16 +902,16 @@ def inspect_db(path, lang: LanguageSpec = JAPANESE, directory: Path | None = Non
     cmd = build_command(lang, found)
     folder = Path(directory) if directory else source_dir()
     if not path.exists():
-        if len(present) == len(lang.sources):
+        if all(found[x.key] for x in lang.sources if x.group not in lang.optional_groups):
             msg = (f"The full {lang.name} dictionary has not been built yet, but the downloaded files are in {folder}. "
                    f"Build it with:  {cmd}")
         elif present:
             msg = (f"The full {lang.name} dictionary has not been built yet. Some source files are in {folder}; "
-                   f"missing: {', '.join(k for k in found if not found[k])}. Get the rest with:  python ocr_dict.py download   "
+                   f"missing: {', '.join(k for k in found if not found[k])}. Get the rest with:  python ocr_dict.py download{lang.flag}   "
                    f"then run:  {cmd}")
         else:
             msg = (f"The full {lang.name} dictionary is not installed. Get the source files (into {folder}) with:  "
-                   f"python ocr_dict.py download   then run:  {cmd}")
+                   f"python ocr_dict.py download{lang.flag}   then run:  {cmd}")
         return DictStatus("missing", path, msg, cmd)
     try:
         con = _connect_ro(path)
@@ -609,6 +923,8 @@ def inspect_db(path, lang: LanguageSpec = JAPANESE, directory: Path | None = Non
             raise DictionaryError("it is not a dictionary file (tables are missing)")
         con.execute("SELECT 1 FROM entries LIMIT 1").fetchall()
         meta = read_meta(con)
+        if meta.get("dictionary_id") and meta["dictionary_id"] != lang.id:
+            raise DictionaryError(f"it is the {meta.get('dictionary_name', meta['dictionary_id'])} dictionary, not {lang.name}")
         version = int(meta.get("schema_version", 1))
         counts = meta.get("counts") or compute_counts(con)
         has_fts = "sentences_fts" in tables
@@ -628,7 +944,7 @@ def inspect_db(path, lang: LanguageSpec = JAPANESE, directory: Path | None = Non
                           "(a backup copy is kept).", cmd, info)
     if meta.get("source") == "sample":
         return DictStatus("sample", path, f"This is only the small built-in sample ({counts.get('vocab', 0)} words). "
-                          f"Install the full dictionary: python ocr_dict.py download (into {folder}), "
+                          f"Install the full dictionary: python ocr_dict.py download{lang.flag} (into {folder}), "
                           f"then run:  {cmd}", cmd, info)
     missing = _missing_groups(lang, sources)
     if missing:
@@ -736,9 +1052,11 @@ def upgrade_db(path) -> list:
 class Dictionary:
     """Read access to the dictionary plus the user's notes and recents. Safe to use from the GUI thread."""
 
-    def __init__(self, path=None, user_path=None, tokenizer=None, *, _memory: sqlite3.Connection | None = None):
+    def __init__(self, path=None, user_path=None, tokenizer=None, *, _memory: sqlite3.Connection | None = None,
+                 lang: LanguageSpec = JAPANESE):
+        self.lang = lang
         if user_path is None or (path is None and _memory is None):
-            dp, up = default_paths()
+            dp, up = default_paths(lang)
             path = path or dp
             user_path = user_path or up
         self.builtin_sample = _memory is not None
@@ -758,6 +1076,7 @@ class Dictionary:
                 raise DictionaryError(f"The dictionary file {self.path} cannot be used ({exc}).") from exc
         self._meta = read_meta(self.con)
         self._has_fts = self.con.execute("SELECT 1 FROM sqlite_master WHERE name='sentences_fts'").fetchone() is not None
+        self._fts_word = self._meta.get("fts_tokenizer", "trigram") == "unicode61"
         self.user_path.parent.mkdir(parents=True, exist_ok=True)
         self.ucon = sqlite3.connect(self.user_path, check_same_thread=False)
         _init_user_db(self.ucon)
@@ -765,11 +1084,11 @@ class Dictionary:
         self._tokenizer_tried = tokenizer is not None
 
     @classmethod
-    def builtin(cls, user_path=None, tokenizer=None) -> "Dictionary":
+    def builtin(cls, user_path=None, tokenizer=None, *, lang: LanguageSpec = JAPANESE) -> "Dictionary":
         """The bundled sample in memory. Used while no real dictionary file is installed; the UI says so."""
         con = sqlite3.connect(":memory:", check_same_thread=False)
-        build_sample_database(con)
-        return cls(None, user_path or default_paths()[1], tokenizer, _memory=con)
+        build_sample_database(con, lang)
+        return cls(None, user_path or default_paths(lang)[1], tokenizer, _memory=con, lang=lang)
 
     def close(self):
         with self._lock:
@@ -796,6 +1115,11 @@ class Dictionary:
     def has_sentence_index(self) -> bool:
         return self._has_fts
 
+    @property
+    def has_common(self) -> bool:
+        """Does this dictionary know which words are common? (always for Japanese; others need the frequency list)"""
+        return self.lang.id == "ja" or bool(self.counts().get("common"))
+
     def counts(self) -> dict:
         c = self._meta.get("counts")
         return c if isinstance(c, dict) and c else compute_counts(self.con)
@@ -811,8 +1135,7 @@ class Dictionary:
         return _row_to_entry(rows[0]) if rows else None
 
     # -- alphabetical browsing
-    @staticmethod
-    def _browse_where(kind: str, row: str, common: bool, jlpt: str = ""):
+    def _browse_where(self, kind: str, row: str, common: bool, jlpt: str = ""):
         where, args = ["e.kind = ?"], [kind]
         if common:
             where.append("e.rank = 0")
@@ -821,13 +1144,14 @@ class Dictionary:
                 raise ValueError(f"unknown JLPT level {jlpt!r}")
             where.append("e.rank = ?")
             args.append(JLPT_RANK[jlpt])
+        ranges = row_ranges(self.lang)
         if row == OTHER_ROW:
             where.append("(e.sort_key < ? OR e.sort_key >= ?)")
-            args += ["\u3041", "\u30a0"]
+            args += list(other_bounds(self.lang))
         elif row:
-            if row not in ROW_RANGE:
+            if row not in ranges:
                 raise ValueError(f"unknown row {row!r}")
-            lo, hi = ROW_RANGE[row]
+            lo, hi = ranges[row]
             where.append("e.sort_key >= ? AND e.sort_key < ?")
             args += [lo, hi]
         return " AND ".join(where), args
@@ -846,14 +1170,40 @@ class Dictionary:
         return self._q(f"SELECT COUNT(*) FROM entries e WHERE {where}", args)[0][0]
 
     # -- searching
+    def _variants(self, q: str) -> list:
+        """The spellings of a typed query to look for in the index (most exact first)."""
+        sc = self.lang.script
+        if sc == "ja":
+            return list(dict.fromkeys((q, kata_to_hira(q))))
+        if sc == "zh":
+            if any(is_han(c) for c in q):
+                return [q]
+            return list(dict.fromkeys([q.lower()] + (pinyin_query_variants(q) if looks_like_pinyin(q) else [])))
+        return latin_query_variants(q, self.lang.id)
+
+    def _english_query(self, q: str) -> bool:
+        """Is the query worth searching in the English meanings? (not when it is written in the language itself)"""
+        sc = self.lang.script
+        if sc == "ja":
+            return not has_japanese(q)
+        if sc == "zh":
+            return not any(is_han(c) for c in q)
+        return True
+
     def _search_parts(self, q: str, kind: str | None):
-        h = kata_to_hira(q)
-        args = {"q": q, "qe": q + _END, "h": h, "he": h + _END, "ql": q.lower(), "qle": q.lower() + _END}
+        variants = self._variants(q)
+        args = {"q": q, "ql": q.lower(), "qle": q.lower() + _END}
+        conds = []
+        for i, v in enumerate(variants):
+            args[f"v{i}"], args[f"e{i}"] = v, v + _END
+            conds.append(f"(text >= :v{i} AND text < :e{i})")
+        exact0 = "text = :q" if self.lang.script in ("ja", "zh") else "text IN (:q, :ql)"     # written as typed (any case)
+        exact1 = " OR ".join(f"text = :v{i}" for i in range(len(variants))) or "0"
         sub = ("SELECT entry_id AS id, CASE WHEN role = 2 THEN (CASE WHEN text = :ql THEN 3 ELSE 6 END) "
-               "WHEN role = 0 AND text = :q THEN 0 WHEN text = :q OR text = :h THEN 1 ELSE 2 END AS tier "
-               "FROM forms WHERE (text >= :q AND text < :qe) OR (text >= :h AND text < :he) "
+               f"WHEN role = 0 AND {exact0} THEN 0 WHEN {exact1} THEN 1 ELSE 2 END AS tier "
+               f"FROM forms WHERE {' OR '.join(conds)} "
                "OR (role = 2 AND text >= :ql AND text < :qle)")
-        if not has_japanese(q):          # English meaning search: whole gloss first, then part of a gloss
+        if self._english_query(q):          # English meaning search: whole gloss first, then part of a gloss
             sub += (" UNION ALL SELECT id, CASE WHEN instr(search_meaning, ';' || :ql || ';') > 0 THEN 3 ELSE 4 END "
                     "FROM entries WHERE instr(search_meaning, :ql) > 0")
         where = ""
@@ -887,19 +1237,24 @@ class Dictionary:
         return self._q(f"SELECT COUNT(DISTINCT e.id) FROM ({sub}) c CROSS JOIN entries e ON e.id = c.id {where}", args)[0][0]
 
     def _exact(self, text: str, whole: bool, limit: int = 20) -> list:
-        """Entries written exactly `text` (or, for the whole selection, also read exactly `text`)."""
-        h = kata_to_hira(text)
-        role = "AND f.role < 2" if whole else "AND f.role = 0"
-        sql = (f"SELECT {_COLS_E} FROM forms f JOIN entries e ON e.id = f.entry_id WHERE f.text IN (?, ?) {role} "
-               "GROUP BY e.id ORDER BY MIN(f.role), CASE e.kind WHEN 'vocab' THEN 0 WHEN 'kanji' THEN 1 ELSE 2 END, "
+        """Entries written exactly `text` (or, for the whole selection, also read / inflected exactly `text`)."""
+        if self.lang.script == "ja":
+            vs = list(dict.fromkeys((text, kata_to_hira(text))))
+        elif self.lang.script == "zh":
+            vs = [text] + ([v for v in pinyin_query_variants(text)] if whole and looks_like_pinyin(text) else [])
+        else:
+            vs = latin_query_variants(text, self.lang.id)
+        role = "AND f.role < 2" if whole or self.lang.script == "latin" else "AND f.role = 0"
+        sql = (f"SELECT {_COLS_E} FROM forms f JOIN entries e ON e.id = f.entry_id WHERE f.text IN ({','.join('?' * len(vs))}) {role} "
+               "GROUP BY e.id ORDER BY MIN(f.role), CASE e.kind WHEN 'vocab' THEN 0 WHEN 'kanji' THEN 1 WHEN 'hanzi' THEN 1 ELSE 2 END, "
                "e.rank, e.freq, e.id LIMIT ?")
-        return [_row_to_entry(r) for r in self._q(sql, (text, h, limit))]
+        return [_row_to_entry(r) for r in self._q(sql, (*vs, limit))]
 
     def _get_tokenizer(self):
         if not self._tokenizer_tried:
             self._tokenizer_tried = True
             try:
-                self._tokenizer = optional_tokenizer()
+                self._tokenizer = optional_tokenizer() if self.lang.script == "ja" else optional_helper(self.lang.id)
             except Exception:  # noqa: BLE001  a broken optional dependency must not break lookups
                 self._tokenizer = None
         return self._tokenizer
@@ -910,7 +1265,7 @@ class Dictionary:
         1. an exact hit on the whole selection (written form or reading)
         2. the dictionary form of each word, when SudachiPy is installed (食べました -> 食べる)
         3. the longest dictionary words found inside the selection, scanning left to right"""
-        t = clean_selection(text)
+        t = clean_selection(text, self.lang)
         if not t:
             return []
         out, seen = [], set()
@@ -924,6 +1279,10 @@ class Dictionary:
         add(self._exact(t, whole=True))
         if out:
             return out[:limit]
+        if self.lang.script == "zh":
+            return self._lookup_zh(t, limit, add, out)
+        if self.lang.script == "latin":
+            return self._lookup_latin(t, limit, add, out)
         tok = self._get_tokenizer()
         if tok is not None:
             try:
@@ -959,6 +1318,61 @@ class Dictionary:
                 i += 1
         return out[:limit]
 
+    def _lookup_zh(self, t: str, limit: int, add, out: list) -> list:
+        """Chinese has no spaces: take the dictionary words found inside the selection, longest first, left to right.
+        With jieba installed its word boundaries are tried first."""
+        seg = self._get_tokenizer()
+        if seg is not None:
+            try:
+                for w in seg.tokenize(t):
+                    if any(is_han(c) for c in w):
+                        add(self._exact(w, whole=False, limit=5))
+            except Exception:  # noqa: BLE001
+                pass
+            if out:
+                return out[:limit]
+        n, i = len(t), 0
+        while i < n and len(out) < limit:
+            hit = False
+            if is_han(t[i]):
+                for j in range(min(n, i + 10), i, -1):
+                    span = t[i:j]
+                    if not all(is_han(c) for c in span):
+                        continue
+                    found = self._exact(span, whole=False, limit=5)
+                    if found:
+                        add(found)
+                        i, hit = j, True
+                        break
+            if not hit:
+                i += 1
+        return out[:limit]
+
+    def _lookup_latin(self, t: str, limit: int, add, out: list) -> list:
+        """German / French: each word of the selection, by its inflected form first, then its dictionary form
+        (simplemma, when installed). Longer words come first so that 'das Haus' shows Haus before das."""
+        toks = latin_tokens(t)
+        lem = self._get_tokenizer()
+        order = sorted(range(len(toks)), key=lambda i: (len(toks) > 1 and len(toks[i]) < 4, i))
+        for i in order:
+            tok = toks[i]
+            cands = [tok]
+            if "'" in tok:                                      # l'école -> école, qu'il -> il
+                cands.append(tok.split("'", 1)[1])
+            for c in cands:
+                found = self._exact(c, whole=True, limit=6)
+                if not found and lem is not None:
+                    try:
+                        found = self._exact(lem.lemma(c), whole=True, limit=6)
+                    except Exception:  # noqa: BLE001
+                        found = []
+                if found:
+                    add(found)
+                    break
+            if len(out) >= limit:
+                break
+        return out[:limit]
+
     # -- example sentences
     def sentence_patterns(self, e: Entry) -> list:
         """[(text, score)]: what to look for in sentences. 0 = the written form, 1 = the reading, 2 = a stem of the
@@ -969,7 +1383,15 @@ class Dictionary:
             if text and (len(text) >= 2 or any(is_han(c) for c in text)):
                 pats[text] = min(score, pats.get(text, 9))
 
-        if e.kind == "grammar":
+        if self.lang.script == "latin":
+            put(e.headword, 0)
+            if e.kind == "vocab":
+                for f in list(e.extra.get("forms") or [])[:30]:
+                    put(f, 1)
+        elif self.lang.script == "zh":
+            for w in e.written_forms:
+                put(w, 0)
+        elif e.kind == "grammar":
             for k in e.extra.get("key") or [norm_key(e.headword)]:
                 put(k, 0)
         elif e.kind == "kanji":
@@ -992,9 +1414,14 @@ class Dictionary:
         return sorted(pats.items(), key=lambda kv: (kv[1], -len(kv[0])))
 
     def _sentence_ids(self, pattern: str, cap: int) -> list:
-        if self._has_fts and len(pattern) >= 3:
+        if self._has_fts and (self._fts_word or len(pattern) >= 3):
             phrase = '"' + pattern.replace('"', '""') + '"'
-            return [r[0] for r in self._q("SELECT rowid FROM sentences_fts WHERE sentences_fts MATCH ? LIMIT ?", (phrase, cap))]
+            try:
+                return [r[0] for r in self._q("SELECT rowid FROM sentences_fts WHERE sentences_fts MATCH ? LIMIT ?", (phrase, cap))]
+            except sqlite3.OperationalError:                    # a pattern the full text syntax refuses: plain scan
+                pass
+        if self._fts_word:
+            return [r[0] for r in self._q("SELECT id FROM sentences WHERE instr(lower(ja), lower(?)) > 0 LIMIT ?", (pattern, cap))]
         return [r[0] for r in self._q("SELECT id FROM sentences WHERE instr(ja, ?) > 0 LIMIT ?", (pattern, cap))]
 
     def sentences_for(self, e: Entry, limit: int = 5, offset: int = 0) -> SentenceResult:
@@ -1121,12 +1548,12 @@ def load_dictionary(lang: LanguageSpec = JAPANESE, path=None, user_path=None, to
             st = DictStatus("invalid", Path(path), f"The dictionary file {path} could not be upgraded: {exc}", st.command, st.info)
     if st.usable:
         try:
-            return Dictionary(path, user_path, tokenizer), st
+            return Dictionary(path, user_path, tokenizer, lang=lang), st
         except DictionaryError as exc:
             st = DictStatus("invalid", Path(path), str(exc) + f" Rebuild it with:  {st.command or build_command(lang)}",
                             st.command or build_command(lang), st.info)
     st.using_builtin_sample = True
-    return Dictionary.builtin(user_path, tokenizer), st
+    return Dictionary.builtin(user_path, tokenizer, lang=lang), st
 
 
 # --------------------------------------------------------------------------------------------------------------
@@ -1248,7 +1675,7 @@ class BrowserState:
         return self._go(Page())
 
     def browse(self, kind: str, row: str = "", common: bool = False, jlpt: str = "") -> View:
-        if kind not in KINDS:
+        if kind not in self.dic.lang.kinds:
             raise ValueError(f"unknown kind {kind!r}")
         if jlpt and jlpt not in JLPT_RANK:
             raise ValueError(f"unknown JLPT level {jlpt!r}")
@@ -1325,7 +1752,9 @@ class BrowserState:
         p = self.page
         dic, size = self.dic, self.page_size
         if p.mode == "home":
-            return View(p, "Recents", recents=dic.recents(), message="Nothing opened yet. Search above, or pick Vocab, Grammar or Kanji to browse.")
+            names = [KIND_LABELS[k] for k in dic.lang.kinds]
+            pick = ", ".join(names[:-1]) + (" or " if len(names) > 1 else "") + names[-1]
+            return View(p, "Recents", recents=dic.recents(), message=f"Nothing opened yet. Search above, or pick {pick} to browse.")
         if p.mode == "browse":
             total = dic.browse_count(p.kind, p.row, p.common, p.jlpt)
             pages = max(1, math.ceil(total / size))
@@ -1335,7 +1764,7 @@ class BrowserState:
             if p.jlpt:
                 bits.append(p.jlpt)
             if p.row:
-                bits.append("other" if p.row == OTHER_ROW else f"{p.row} row")
+                bits.append("other" if p.row == OTHER_ROW else f"{p.row} {dic.lang.row_label}" if dic.lang.script == "ja" else f"{dic.lang.row_label} {p.row}")
             if p.common:
                 bits.append("common only")
             title, empty = " \u00b7 ".join(bits), "No entries here."
@@ -1377,8 +1806,54 @@ def pos_label(code: str) -> str:
     return POS_NAMES.get(code, code)
 
 
-def entry_html(e: Entry) -> str:
+def _entry_html_other(e: Entry) -> str:
+    """Chinese words, hanzi and German / French entries."""
+    src = e.extra.get("src")
+    out = [f"<div style='font-size:34px'><b>{_e(e.headword)}</b></div>"]
+    tags = [KIND_LABELS.get(e.kind, e.kind)]
+    if src == "wikt" and e.extra.get("pos"):
+        tags.append(pos_name(e.extra["pos"]))
+    if e.kind in ("vocab", "hanzi") and e.common:
+        tags.append("common")
+    out.append(f"<div style='color:{MUTED}'>{_e(DOT.join(tags))}</div>")
+    if src in ("cedict", "hanzi"):
+        if e.reading:
+            out.append(f"<div style='font-size:20px'>{_e(e.reading)}</div>")
+        trad = [w for w in e.written_forms if w != e.headword]
+        if trad:
+            out.append(f"<div style='color:{MUTED}'>Traditional: {_e(COMMA.join(trad))}</div>")
+        if e.extra.get("cl"):
+            out.append(f"<div style='color:{MUTED}'>Classifier: {_e(COMMA.join(e.extra['cl']))}</div>")
+    else:
+        if e.extra.get("article"):
+            out.append(f"<div style='font-size:18px'>{_e(e.extra['article'])} {_e(e.headword)}</div>")
+        if e.extra.get("head"):
+            out.append(f"<div style='font-size:16px'>{_e(e.extra['head'])}</div>")
+        if e.extra.get("ipa"):
+            out.append(f"<div style='color:{MUTED}'>{_e(e.extra['ipa'])}</div>")
+    senses = e.senses
+    if senses:
+        out.append("<div style='margin-top:8px'>")
+        for i, sn in enumerate(senses, 1):
+            gloss = "; ".join(sn.get("gloss", []))
+            lead = f"<span style='color:{MUTED}'>{_e(sn['reading'])}</span> " if sn.get("reading") else ""
+            line = f"<b>{i}.</b> {lead}{_e(gloss)}" if len(senses) > 1 else f"{lead}{_e(gloss)}"
+            bits = [pos_label(x) for x in sn.get("pos", [])] + list(sn.get("tags", []))[:5]
+            if bits:
+                line += f" <span style='color:{MUTED}'>({_e(', '.join(bits))})</span>"
+            out.append(f"<div>{line}</div>")
+        out.append("</div>")
+    forms = e.extra.get("forms")
+    if forms:
+        more = f" \u2026 (+{len(forms) - 24})" if len(forms) > 24 else ""
+        out.append(f"<div style='color:{MUTED}; margin-top:6px'>Forms: {_e(', '.join(forms[:24]))}{more}</div>")
+    return "".join(out)
+
+
+def entry_html(e: Entry, lang=None) -> str:
     """All readings, all written forms and every sense of an entry. Nothing is collapsed to a single meaning."""
+    if (lang is not None and lang.script != "ja") or e.extra.get("src") in ("cedict", "hanzi", "wikt"):
+        return _entry_html_other(e)
     out = [f"<div style='font-size:34px'><b>{_e(e.headword)}</b></div>"]
     tags = [KIND_LABELS.get(e.kind, e.kind)]
     if e.kind == "vocab" and e.common:
@@ -1440,9 +1915,23 @@ def sentence_count_text(result: SentenceResult) -> str:
     return f"{len(result.items)} of {result.total}{'+' if result.capped else ''}"
 
 
-def row_texts(e: Entry) -> tuple:
+def row_texts(e: Entry, lang=None) -> tuple:
     """(title line, detail line) for one list row. Entries with the same headword stay distinguishable by reading
     and meaning."""
+    src = e.extra.get("src")
+    if src in ("cedict", "hanzi"):
+        head = f"{e.headword}  \u3010{e.reading}\u3011" if e.reading else e.headword
+        tag = KIND_LABELS.get(e.kind, e.kind) if e.kind != "vocab" else ""
+        detail = e.short_meaning(110) + (f"   \u00b7 {tag}" if tag else "") + ("   \u00b7 common" if e.common else "")
+        return head, detail
+    if src == "wikt":
+        art = e.extra.get("article", "")
+        head = f"{art} {e.headword}" if art else e.headword
+        if e.extra.get("ipa"):
+            head += f"  \u3010{e.extra['ipa']}\u3011"
+        lead = pos_name(e.extra.get("pos", ""))
+        tag = "   \u00b7 phrase" if e.kind == "phrase" else "   \u00b7 common" if e.common else ""
+        return head, f"{lead} \u00b7 {e.short_meaning(100)}{tag}" if lead else e.short_meaning(110) + tag
     head = e.headword
     reading = COMMA.join(r for r in e.readings if r) if e.kind == "vocab" else e.reading
     if reading and reading != head:
@@ -1461,9 +1950,8 @@ def status_summary(st: DictStatus, dic: Dictionary) -> dict:
         command  the exact command to run, if there is something to do
         level    ok | warn | error"""
     counts = dic.counts()
-    name = dic.meta.get("dictionary_name") or JAPANESE.name
-    parts = [f"{counts.get('vocab', 0):,} words", f"{counts.get('kanji', 0):,} kanji",
-             f"{counts.get('grammar', 0):,} grammar points", f"{counts.get('sentences', 0):,} example sentences"]
+    name = dic.meta.get("dictionary_name") or dic.lang.name
+    parts = [f"{counts.get(k, 0):,} {label}" for k, label in dic.lang.count_parts] + [f"{counts.get('sentences', 0):,} example sentences"]
     sources = dic.meta.get("sources") or {}
     if st.using_builtin_sample:
         src = "Built-in sample only (not the full dictionary)"
@@ -1577,22 +2065,25 @@ def _first_rows(path, what: str, limit: int = 60) -> list:
     return rows
 
 
+_CEDICT_LINE = re.compile(r"^\S+ \S+ \[[^\]]*\] /.*/\s*$")
+
+
 def validate_source(key: str, path) -> Path:
     """Cheap checks that catch the usual mistakes before a long import: wrong or missing file, an HTML page saved
     instead of the data, a truncated download, the wrong kind of file. Raises DictBuildError."""
-    spec = next(s for s in JAPANESE.sources if s.key == key)
+    spec = SOURCES[key]
     what = spec.label
     p = check_file(path, what)
-    if key == "jmdict":
+    fmt = spec.fmt
+    if fmt == "jmdict":
         if "<JMdict" not in _head_text(p, what):
             raise DictBuildError(f"{what}: {p} does not look like JMdict (no <JMdict> root element). "
                                  f"Expected {spec.filenames[0]} from {spec.url}")
-    elif key == "kanjidic":
+    elif fmt == "kanjidic":
         if "<kanjidic2" not in _head_text(p, what):
             raise DictBuildError(f"{what}: {p} does not look like KANJIDIC2 (no <kanjidic2> root element). "
                                  f"Expected {spec.filenames[0]} from {spec.url}")
-    elif key in ("tatoeba_jpn", "tatoeba_eng"):
-        lang = "jpn" if key == "tatoeba_jpn" else "eng"
+    elif fmt == "tatoeba":
         rows = _first_rows(p, what)
         if not rows:
             raise DictBuildError(f"{what}: {p} has no data lines.")
@@ -1600,10 +2091,10 @@ def validate_source(key: str, path) -> Path:
             if len(r) < 3 or not r[0].isdigit():
                 shown = TAB.join(r)[:80]
                 raise DictBuildError(f"{what}: {p} must have three tab separated columns (id, language, text); found: {shown!r}")
-            if r[1] != lang:
-                raise DictBuildError(f"{what}: {p} holds language {r[1]!r}, expected {lang!r}. "
-                                     "Did you swap the Japanese and English files?")
-    elif key == "tatoeba_links":
+            if r[1] != spec.code:
+                raise DictBuildError(f"{what}: {p} holds language {r[1]!r}, expected {spec.code!r}. "
+                                     "Did you swap the sentence files?")
+    elif fmt == "links":
         rows = _first_rows(p, what)
         if not rows:
             raise DictBuildError(f"{what}: {p} has no data lines.")
@@ -1611,6 +2102,21 @@ def validate_source(key: str, path) -> Path:
             if len(r) < 2 or not r[0].isdigit() or not r[1].isdigit():
                 shown = TAB.join(r)[:80]
                 raise DictBuildError(f"{what}: {p} must have two tab separated sentence ids per line; found: {shown!r}")
+    elif fmt == "cedict":
+        head = _head_text(p, what, 16384)
+        lines = [ln for ln in head.splitlines() if ln.strip() and not ln.startswith("#")][:40]
+        if "<html" in head.lower() or not lines or not any(_CEDICT_LINE.match(ln) for ln in lines):
+            raise DictBuildError(f"{what}: {p} does not look like CC-CEDICT (lines like '你好 你好 [ni3 hao3] /hello/'). "
+                                 f"Expected {spec.filenames[0]} from {spec.url}")
+    elif fmt == "wikt":
+        kind, first = wikt_file_kind(p, spec.code, what)
+        if kind is None:
+            raise DictBuildError(f"{what}: {p} is not a {spec.label} file ({first}). Expected {spec.asset_name}; "
+                                 "make it with:  python ocr_dict.py download --upstream --lang " + spec.code)
+    elif fmt == "freq":
+        rows = [ln.split() for ln in itertools.islice((x for x in _lines(p, what) if x.strip()), 40)]
+        if not rows or not all(len(r) == 2 and r[1].isdigit() for r in rows[:20]):
+            raise DictBuildError(f"{what}: {p} must have lines of 'word count'. Expected {spec.filenames[0]} from {spec.url}")
     return p
 
 
@@ -1787,7 +2293,7 @@ def _tsv(path, what: str, min_cols: int):
         yield no, parts
 
 
-def read_tatoeba(jpn_path, eng_path, links_path, stats: dict | None = None) -> list:
+def read_tatoeba(jpn_path, eng_path, links_path, stats: dict | None = None, name: str = "Japanese") -> list:
     """[(japanese, english)] with every translation linked to a Japanese sentence.
 
     * Links are treated as undirected pairs, so a file that lists (jpn, eng), (eng, jpn) or both works.
@@ -1799,12 +2305,12 @@ def read_tatoeba(jpn_path, eng_path, links_path, stats: dict | None = None) -> l
     for k in ("links", "duplicate_links", "missing_translations", "too_long", "duplicate_pairs"):
         stats.setdefault(k, 0)
     jpn = {}
-    for no, p in _tsv(jpn_path, "Tatoeba Japanese sentences", 3):
+    for no, p in _tsv(jpn_path, f"Tatoeba {name} sentences", 3):
         if not p[0].isdigit():
-            raise DictBuildError(f"Tatoeba Japanese sentences {jpn_path}, line {no}: first column must be a number.")
+            raise DictBuildError(f"Tatoeba {name} sentences {jpn_path}, line {no}: first column must be a number.")
         jpn[p[0]] = p[2]
     if not jpn:
-        raise DictBuildError(f"Tatoeba Japanese sentences {jpn_path}: no sentences.")
+        raise DictBuildError(f"Tatoeba {name} sentences {jpn_path}: no sentences.")
     linked, seen = [], set()
     for no, p in _tsv(links_path, "Tatoeba links", 2):
         if not (p[0].isdigit() and p[1].isdigit()):
@@ -1843,23 +2349,291 @@ def read_tatoeba(jpn_path, eng_path, links_path, stats: dict | None = None) -> l
 
 
 # --------------------------------------------------------------------------------------------------------------
+# CC-CEDICT
+# --------------------------------------------------------------------------------------------------------------
+
+_CEDICT_RE = re.compile(r"^(\S+) (\S+) \[([^\]]*)\] /(.*)/\s*$")
+_CL_ITEM = re.compile(r"(?:([^\s\[\]|,]+)\|)?([^\s\[\]|,]+)\[([^\]]+)\]")
+
+
+def parse_cedict(path, stats: dict | None = None):
+    """Yield {trad, simp, pinyin, glosses, cl} per CC-CEDICT line. Classifiers ('CL:个[ge4]') are split off the meanings."""
+    stats = stats if stats is not None else {}
+    stats.setdefault("skipped_lines", 0)
+    n = 0
+    for line in _lines(path, "CC-CEDICT"):
+        line = line.rstrip("\r\n")
+        if not line.strip() or line.startswith("#"):
+            continue
+        m = _CEDICT_RE.match(line)
+        if not m:
+            stats["skipped_lines"] += 1
+            continue
+        trad, simp, py, body = m.groups()
+        glosses, cl = [], []
+        for g in (x.strip() for x in body.split("/")):
+            if not g:
+                continue
+            if g.startswith("CL:"):
+                cl += [f"{mm.group(2)} ({pinyin_marks(mm.group(3))})" for mm in _CL_ITEM.finditer(g[3:])]
+            else:
+                glosses.append(tidy_cedict_gloss(g))
+        if not glosses:
+            stats["skipped_lines"] += 1
+            continue
+        n += 1
+        yield {"trad": trad, "simp": simp, "pinyin": py, "glosses": glosses, "cl": cl}
+    if n == 0:
+        raise DictBuildError(f"CC-CEDICT {path}: no dictionary lines found.")
+
+
+# --------------------------------------------------------------------------------------------------------------
+# Wiktionary (German, French) through Wiktextract / kaikki.org
+# --------------------------------------------------------------------------------------------------------------
+
+_FORM_SKIP_TAGS = frozenset({"table-tags", "inflection-template", "class", "romanization", "no-table-tags"})
+_SENSE_SKIP_TAGS = frozenset({"form-of", "alt-of", "no-gloss", "table-tags", "inflection-template", "canonical"})
+_FORM_SKIP_TEXT = frozenset({"", "-", "\u2014", "\u2013", "no-table-tags"})
+
+
+def slim_wikt_record(obj: dict, code: str):
+    """One Wiktextract entry -> the small record the importer reads, or None.
+
+    Lemma:            {"w": word, "p": pos, "s": [{"g": [gloss], "t": [tags]}], "f": [inflected forms], "h": headline, "i": ipa}
+    Inflected form:   {"w": word, "p": pos, "o": [lemmas]}   (only 'form of X' senses: kept as another way to find X)
+    Everything else Wiktextract stores (etymology, translations, audio, categories ...) is dropped."""
+    if not isinstance(obj, dict) or obj.get("lang_code") != code:
+        return None
+    word, pos = (obj.get("word") or "").strip(), obj.get("pos") or ""
+    if not word or not pos or pos in SKIP_POS:
+        return None
+    glossed = [sn for sn in (obj.get("senses") or []) if isinstance(sn, dict) and sn.get("glosses")]
+    if not glossed:
+        return None
+    if all(sn.get("form_of") for sn in glossed):
+        lemmas: list = []
+        for sn in glossed:
+            for fo in sn["form_of"]:
+                w = fo.get("word") if isinstance(fo, dict) else fo
+                if isinstance(w, str) and w and w not in lemmas:
+                    lemmas.append(w)
+        return {"w": word, "p": pos, "o": lemmas[:4]} if lemmas else None
+    senses = []
+    for sn in glossed:
+        gl = [g.strip() for g in sn["glosses"] if isinstance(g, str) and g.strip()]
+        if not gl:
+            continue
+        tags = [t for t in list(sn.get("tags") or []) + list(sn.get("raw_tags") or [])
+                if isinstance(t, str) and t not in _SENSE_SKIP_TAGS]
+        senses.append({"g": [": ".join(gl)], "t": list(dict.fromkeys(tags))[:5]})
+    if not senses:
+        return None
+    forms: list = []
+    for f in obj.get("forms") or []:
+        if not isinstance(f, dict):
+            continue
+        text = (f.get("form") or "").strip()
+        if text in _FORM_SKIP_TEXT or text == word or text in forms or _FORM_SKIP_TAGS & set(f.get("tags") or ()):
+            continue
+        forms.append(text)
+    head = next((h.get("expansion") for h in obj.get("head_templates") or [] if isinstance(h, dict) and h.get("expansion")), "")
+    ipa = next((x.get("ipa") for x in obj.get("sounds") or [] if isinstance(x, dict) and isinstance(x.get("ipa"), str)), "")
+    rec: dict = {"w": word, "p": pos, "s": senses}
+    if forms:
+        rec["f"] = forms[:120]
+    if head:
+        rec["h"] = " ".join(head.split())[:300]
+    if ipa:
+        rec["i"] = ipa
+    return rec
+
+
+def wikt_header(code: str) -> str:
+    return json.dumps({"slim": "wikt", "lang": code, "version": 1, "made": time.strftime("%Y-%m-%d", time.gmtime())})
+
+
+def wikt_file_kind(path, code: str, what: str = "Wiktionary") -> tuple:
+    """('slim' | 'raw', '') for a file this importer can read, otherwise (None, why)."""
+    for line in _lines(path, what):
+        if not line.strip():
+            continue
+        try:
+            obj = json.loads(line)
+        except ValueError:
+            return None, "the first line is not JSON"
+        if isinstance(obj, dict) and obj.get("slim") == "wikt":
+            return ("slim", "") if obj.get("lang") == code else (None, f"it is the {obj.get('lang')!r} file")
+        if isinstance(obj, dict) and "word" in obj and "lang_code" in obj:
+            return ("raw", "") if obj["lang_code"] == code else (None, f"it holds language {obj['lang_code']!r}")
+        return None, "the first line is not a Wiktextract entry"
+    return None, "the file is empty"
+
+
+def read_wikt(path, code: str, stats: dict | None = None):
+    """Yield slim records from a file made by `download` (slim) or a Wiktextract / kaikki.org JSONL of that language (raw)."""
+    stats = stats if stats is not None else {}
+    stats.setdefault("bad_lines", 0)
+    total = 0
+    for line in _lines(path, "Wiktionary"):
+        line = line.strip()
+        if not line:
+            continue
+        total += 1
+        try:
+            obj = json.loads(line)
+        except ValueError:
+            stats["bad_lines"] += 1
+            if stats["bad_lines"] > 50 and stats["bad_lines"] > total // 1000:
+                raise DictBuildError(f"Wiktionary {path}: too many lines are not valid JSON; the file is damaged. Download it again.")
+            continue
+        if not isinstance(obj, dict) or obj.get("slim"):
+            continue
+        rec = obj if "w" in obj else slim_wikt_record(obj, code)
+        if rec:
+            yield rec
+
+
+def slim_wikt_stream(lines, targets: dict, progress=lambda m: None, every: int = 2_000_000) -> dict:
+    """Read Wiktextract JSONL lines (bytes) once and write the slim file of every language in `targets`
+    ({language code: path}). The input may hold other languages too (the raw dump of the whole English Wiktionary).
+    Returns {code: records written}."""
+    import gzip as _gz
+    writers = {c: _gz.open(pth, "wt", encoding="utf-8", compresslevel=6) for c, pth in targets.items()}
+    pats = {c: (f'"lang_code": "{c}"'.encode(), f'"lang_code":"{c}"'.encode()) for c in targets}
+    written = {c: 0 for c in targets}
+    bad = 0
+    try:
+        for w in writers.values():
+            w.write(wikt_header(next(c for c, x in writers.items() if x is w)) + "\n")
+        for n, raw in enumerate(lines, 1):
+            for c, (a, b) in pats.items():
+                if a in raw or b in raw:                          # cheap test first: most lines are other languages
+                    try:
+                        rec = slim_wikt_record(json.loads(raw), c)
+                    except ValueError:
+                        bad += 1
+                        continue
+                    if rec:
+                        writers[c].write(json.dumps(rec, ensure_ascii=False, separators=(",", ":")) + "\n")
+                        written[c] += 1
+            if n % every == 0:
+                progress("    " + ", ".join(f"{c}: {k:,} records" for c, k in written.items()) + f"  ({n:,} lines read)")
+    finally:
+        for w in writers.values():
+            w.close()
+    if bad > 100:
+        raise DictBuildError(f"{bad:,} lines of the Wiktionary data were not valid JSON; the download is damaged.")
+    return written
+
+
+# --------------------------------------------------------------------------------------------------------------
 # putting it together
 # --------------------------------------------------------------------------------------------------------------
 
 def _record(spec_key: str, path, entries: int) -> dict:
-    spec = next(s for s in JAPANESE.sources if s.key == spec_key)
+    spec = SOURCES[spec_key]
     d = file_facts(path)
     d.update(label=spec.label, url=spec.url, license=spec.license, entries=entries)
     return d
 
 
+def _build_other(lang: LanguageSpec, out_path: Path, srcs: dict, sample: bool, progress) -> dict:
+    """Chinese, German and French: the same safe procedure as the Japanese build (temporary file, integrity check,
+    atomic replace). srcs = {source key: path}; missing or None entries are left out."""
+    srcs = {k: v for k, v in (srcs or {}).items() if v}
+    unknown = [k for k in srcs if k not in {x.key for x in lang.sources}]
+    if unknown:
+        raise DictBuildError(f"Unknown source for the {lang.name} dictionary: {', '.join(unknown)}.")
+    main = lang.sources[0]
+    tkeys = lang.tatoeba_keys
+    if not sample and not (main.key in srcs or any(k in srcs for k in tkeys)):
+        raise DictBuildError(f"Nothing to import: give at least {main.label} or the Tatoeba files.")
+    paths = {k: validate_source(k, v) for k, v in srcs.items()}            # a wrong file should not cost a long import
+    if any(k in paths for k in tkeys) and not all(k in paths for k in tkeys):
+        raise DictBuildError("Tatoeba needs all three files: " + ", ".join(SOURCES[k].filenames[0] for k in tkeys) + ".")
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = out_path.with_name(out_path.name + ".building")
+    tmp.unlink(missing_ok=True)
+    stats: dict = {"vocab": 0, "sentences": 0}
+    sources: dict = {}
+    freq_key = next((x.key for x in lang.sources if x.fmt == "freq"), "")
+    con = sqlite3.connect(tmp)
+    try:
+        con.execute("PRAGMA journal_mode = OFF")
+        con.execute("PRAGMA synchronous = OFF")
+        create_schema(con)
+        if sample:
+            insert_sample(con, lang, load_seed(PROJECT_DIR / "data" / lang.seed_file) if lang.seed_file else {})
+        else:
+            ranks = {}
+            if freq_key in paths:
+                progress("Reading the word frequency list ...")
+                ranks = load_frequency(paths[freq_key])
+                sources[freq_key] = _record(freq_key, paths[freq_key], len(ranks))
+            if main.key in paths:
+                progress(f"Reading {main.label} ...")
+                if lang.script == "zh":
+                    cs: dict = {}
+                    got = insert_cedict(con, lang, parse_cedict(paths[main.key], cs), ranks)
+                    stats.update(got)
+                    stats.update({k: v for k, v in cs.items() if v})
+                else:
+                    ws: dict = {}
+                    got = insert_wikt(con, lang, read_wikt(paths[main.key], main.code, ws), ranks, progress)
+                    stats["vocab"], stats["phrase"] = got["vocab"], got["phrase"]
+                    stats.update({k: v for k, v in ws.items() if v})
+                if stats["vocab"] + stats.get("phrase", 0) == 0:
+                    raise DictBuildError(f"{main.label} {paths[main.key]}: no usable entries.")
+                sources[main.key] = _record(main.key, paths[main.key], stats["vocab"] + stats.get("phrase", 0))
+            if all(k in paths for k in tkeys):
+                progress("Reading Tatoeba ...")
+                tc = SOURCES[tkeys[0]].code
+                pairs = read_tatoeba(paths[tkeys[0]], paths[tkeys[1]], paths[tkeys[2]], stats, name=lang.name)
+                if not pairs:
+                    raise DictBuildError(f"Tatoeba: no {lang.name} sentence has an English translation in these files. "
+                                         f"Check that the links file ({tc}-eng_links) belongs to these sentence files.")
+                con.executemany("INSERT OR IGNORE INTO sentences (ja, en) VALUES (?, ?)", pairs)
+                stats["sentences"] = len(pairs)
+                for k in tkeys:
+                    sources[k] = _record(k, paths[k], len(pairs))
+        progress("Creating indexes ...")
+        if not finish_database(con, lang.fts):
+            progress("  (this SQLite has no FTS5 index: example sentences use a slower scan)")
+        counts = compute_counts(con)
+        set_meta(con, "fts_tokenizer", lang.fts)
+        set_meta(con, "schema_version", str(SCHEMA_VERSION))
+        set_meta(con, "dictionary_id", lang.id)
+        set_meta(con, "dictionary_name", lang.name)
+        set_meta(con, "source", "sample" if sample else "imported")
+        set_meta(con, "imported_at", time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
+        set_meta(con, "sources", {x.key: sources[x.key] for x in lang.sources if x.key in sources})     # in display order
+        set_meta(con, "counts", counts)
+        set_meta(con, "skipped", {k: v for k, v in stats.items() if k not in ("vocab", "phrase", "hanzi", "sentences", "links")})
+        con.commit()
+        bad = con.execute("PRAGMA quick_check").fetchone()[0]
+        if bad != "ok":
+            raise DictBuildError(f"The new database failed its integrity check ({bad}); the old one was kept.")
+        con.execute("VACUUM")
+    except BaseException:
+        con.close()
+        tmp.unlink(missing_ok=True)
+        raise
+    con.close()
+    tmp.replace(out_path)
+    stats["path"] = str(out_path)
+    return stats
+
+
 def build(out_path, *, jmdict=None, kanjidic=None, tatoeba=None, grammar=None, sample: bool = False,
-          progress=lambda msg: None) -> dict:
+          progress=lambda msg: None, lang: LanguageSpec = JAPANESE, sources: dict | None = None) -> dict:
     """Build the dictionary into a temporary file and replace out_path only when everything succeeded.
 
-    tatoeba = (jpn_sentences, eng_sentences, links). Returns the counts and the skipped-record statistics.
+    Japanese: tatoeba = (jpn_sentences, eng_sentences, links). Other languages: sources = {source key: path}.
+    Returns the counts and the skipped-record statistics.
     Raises DictBuildError (or OSError) and leaves out_path as it was."""
     out_path = Path(out_path)
+    if lang.id != JAPANESE.id:
+        return _build_other(lang, out_path, sources or {}, sample, progress)
     if not sample and not (jmdict or kanjidic or tatoeba):
         raise DictBuildError("Nothing to import: give at least one of JMdict, KANJIDIC2 or the Tatoeba files.")
     # validate every input first: a wrong file should not cost a long import
@@ -1873,7 +2647,14 @@ def build(out_path, *, jmdict=None, kanjidic=None, tatoeba=None, grammar=None, s
             raise DictBuildError("Tatoeba needs all three files: Japanese sentences, English sentences and the links.")
         for key, p in zip(("tatoeba_jpn", "tatoeba_eng", "tatoeba_links"), tatoeba):
             paths[key] = validate_source(key, p)
-    grammar = grammar or (GRAMMAR_FILE if GRAMMAR_FILE.exists() else None)       # the bundled JLPT list unless told otherwise
+    if not grammar:
+        if GRAMMAR_FILE.is_file():
+            grammar = GRAMMAR_FILE
+        elif sample:
+            grammar = None
+        else:
+            grammar_cache = source_dir() / "grammar_jlpt.csv"
+            grammar = grammar_cache if grammar_cache.is_file() else download_grammar_file(source_dir(), progress=progress)
     grammar_recs = load_grammar_file(grammar) if grammar else []
     replaces_sample = bool(grammar) and Path(grammar).suffix.lower() != ".json"    # a CSV is the whole list; a JSON file adds to the sample
 
@@ -1966,28 +2747,33 @@ def build(out_path, *, jmdict=None, kanjidic=None, tatoeba=None, grammar=None, s
 # command line
 # --------------------------------------------------------------------------------------------------------------
 
-def detection_report(found: dict, directory: Path) -> list:
+def detection_report(found: dict, directory: Path, lang: LanguageSpec = JAPANESE) -> list:
     lines = [f"Source folder: {directory}"]
-    for s in JAPANESE.sources:
-        p = found.get(s.key)
-        lines.append(f"  [{'found  ' if p else 'MISSING'}] {s.label:<34} " + (p.name if p else f"expected {s.filenames[0]}  ({s.url})"))
+    for sp in lang.sources:
+        p = found.get(sp.key)
+        opt = " (optional)" if sp.group in lang.optional_groups else ""
+        lines.append(f"  [{'found  ' if p else 'MISSING'}] {sp.label + opt:<44} "
+                     + (p.name if p else f"expected {sp.filenames[0]}  ({sp.url})"))
     return lines
 
 
-def report_check(out: Path, directory: Path | None) -> int:
-    st = inspect_db(out, JAPANESE, directory)
-    log(f"Dictionary file: {out}")
+def _counts_line(c: dict, lang: LanguageSpec) -> str:
+    return ", ".join(f"{c.get(k, 0):,} {label}" for k, label in lang.count_parts) + f", {c.get('sentences', 0):,} sentences"
+
+
+def report_check(out: Path, directory: Path | None, lang: LanguageSpec = JAPANESE) -> int:
+    st = inspect_db(out, lang, directory)
+    log(f"{lang.name} dictionary file: {out}")
     log(f"State: {st.state}" + ("  (valid, complete, up to date)" if st.state == "ready" else ""))
     info = st.info
     if info:
         c = info.get("counts", {})
         log(f"Schema version: {info.get('schema_version')}   sentence index: {'yes' if info.get('fts') else 'no (slower sentence lookup)'}")
-        log(f"Counts: {c.get('vocab', 0):,} words, {c.get('kanji', 0):,} kanji, {c.get('grammar', 0):,} grammar points, "
-            f"{c.get('sentences', 0):,} sentences")
+        log("Counts: " + _counts_line(c, lang))
         log(f"Imported: {info.get('imported_at') or 'unknown'}")
-        for key, s in (info.get("sources") or {}).items():
-            log(f"  source {key}: {s.get('label', '')} - {s.get('file', '')} ({s.get('size', 0):,} bytes, "
-                f"sha256 {str(s.get('sha256', ''))[:12]}..., {s.get('entries', 0):,} records, {s.get('license', '')})")
+        for key, sr in (info.get("sources") or {}).items():
+            log(f"  source {key}: {sr.get('label', '')} - {sr.get('file', '')} ({sr.get('size', 0):,} bytes, "
+                f"sha256 {str(sr.get('sha256', ''))[:12]}..., {sr.get('entries', 0):,} records, {sr.get('license', '')})")
         if not info.get("sources"):
             log("  no source files recorded")
     if st.message:
@@ -1996,12 +2782,12 @@ def report_check(out: Path, directory: Path | None) -> int:
 
 
 # --------------------------------------------------------------------------------------------------------------
-# downloading the source files:  python ocr_dict.py download
+# downloading the source files:  python ocr_dict.py download --lang ja
 # --------------------------------------------------------------------------------------------------------------
 
-# Where YOUR copies of the five files live (a GitHub release named "data"). Edit this line after you have uploaded them,
+# Where YOUR copies of the source files live (a GitHub release named "data"). Edit this line after you have uploaded them,
 # or set $OCR_SCANNER_DATA_URL, or pass --mirror. While it still says YOUR-USER only the original sources are used.
-DATA_MIRROR = "https://github.com/rudraaaaa-05/text_ocr_scanner/releases/download/data/"
+DATA_MIRROR = "https://github.com/roger-05/text_ocr_scanner/releases/download/data/"
 
 
 def mirror_url(override: str | None = None) -> str:
@@ -2009,14 +2795,20 @@ def mirror_url(override: str | None = None) -> str:
     return "" if not url or "YOUR-USER" in url else url.rstrip("/") + "/"
 
 
+_NET_ERRORS = (OSError, ValueError, http.client.HTTPException)         # URLError and HTTPError are OSErrors
+
+
+def _request(url: str) -> urllib.request.Request:
+    return urllib.request.Request(url, headers={"User-Agent": "ocr-scanner-dictionary-downloader"})
+
+
 def download_file(url: str, dest, progress=lambda msg: None, timeout: float = 60) -> Path:
     """Fetch url into dest. Written as dest.part and renamed when complete, so a failed download leaves nothing behind."""
     dest = Path(dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_name(dest.name + ".part")
-    req = urllib.request.Request(url, headers={"User-Agent": "ocr-scanner-dictionary-downloader"})
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as r, open(tmp, "wb") as f:
+        with urllib.request.urlopen(_request(url), timeout=timeout) as r, open(tmp, "wb") as f:
             total = int(r.headers.get("Content-Length") or 0)
             done, next_report = 0, 10 << 20
             while True:
@@ -2031,7 +2823,7 @@ def download_file(url: str, dest, progress=lambda msg: None, timeout: float = 60
         if total and done != total:
             raise DictBuildError(f"{url}: the download stopped after {done:,} of {total:,} bytes.")
         os.replace(tmp, dest)
-    except (OSError, ValueError) as exc:                # URLError and HTTPError are OSErrors
+    except _NET_ERRORS as exc:
         tmp.unlink(missing_ok=True)
         raise DictBuildError(f"{url}: {exc}") from exc
     except BaseException:
@@ -2040,31 +2832,144 @@ def download_file(url: str, dest, progress=lambda msg: None, timeout: float = 60
     return dest
 
 
-def download_sources(directory, *, mirror: str = "", upstream_only: bool = False, force: bool = False, only=None,
-                     progress=lambda msg: None) -> dict:
-    """Fetch the source files into `directory` under the names the importer looks for. For each file the mirror is
-    tried first (unless upstream_only), then the original source. A file is kept only when validate_source accepts it.
-    only = source keys or groups to fetch (default: all). Returns {source key: "downloaded" | "present" | error text}."""
+def download_grammar_file(directory, *, mirror: str = "", progress=lambda msg: None) -> Path:
+    """Fetch and validate the JLPT grammar CSV from the release mirror."""
+    base = mirror_url(mirror)
+    if not base:
+        raise DictBuildError("No dictionary data mirror is configured for downloading grammar_jlpt.csv.")
     directory = Path(directory)
+    dest = directory / "grammar_jlpt.csv"
+    tmp = dest.with_name(dest.name + ".checking")
+    try:
+        download_file(base + dest.name, tmp, progress)
+        parse_grammar_csv(tmp)
+        os.replace(tmp, dest)
+    except (DictBuildError, OSError):
+        tmp.unlink(missing_ok=True)
+        raise
+    return dest
+
+
+class _Counting(io.RawIOBase):
+    """Wraps a response so that the bytes read from the network can be counted (and reported) under a gzip reader."""
+
+    def __init__(self, raw, progress=lambda msg: None, total: int = 0):
+        self._raw, self.n, self._progress, self._total, self._next = raw, 0, progress, total, 100 << 20
+
+    def readable(self):
+        return True
+
+    def readinto(self, b):
+        data = self._raw.read(len(b))
+        b[:len(data)] = data
+        self.n += len(data)
+        if self.n >= self._next:
+            self._progress(f"    {self.n >> 20} MB downloaded" + (f" of {self._total >> 20} MB" if self._total else ""))
+            self._next += 100 << 20
+        return len(data)
+
+
+def download_wikt_slim(url: str, targets: dict, progress=lambda msg: None, timeout: float = 120) -> dict:
+    """Stream a Wiktextract JSONL (plain, or .gz) from url and write the slim file for each {code: dest}. Nothing is kept
+    of the (very large) original. Each dest appears only when the whole stream was read."""
+    tmps = {c: Path(d).with_name(Path(d).name + ".part") for c, d in targets.items()}
+    for d in targets.values():
+        Path(d).parent.mkdir(parents=True, exist_ok=True)
+    try:
+        with urllib.request.urlopen(_request(url), timeout=timeout) as r:
+            total = int(r.headers.get("Content-Length") or 0)
+            cnt = _Counting(r, progress, total)
+            raw = io.BufferedReader(cnt, 1 << 20)
+            stream = gzip.GzipFile(fileobj=raw) if url.endswith(".gz") else raw
+            written = slim_wikt_stream(stream, tmps, progress)
+            if total and cnt.n != total:
+                raise DictBuildError(f"{url}: the download stopped after {cnt.n:,} of {total:,} bytes.")
+        empty = [c for c, n in written.items() if n == 0]
+        if empty:
+            raise DictBuildError(f"{url}: no entries for language {', '.join(empty)} in this file.")
+        for c, d in targets.items():
+            os.replace(tmps[c], d)
+    except _NET_ERRORS + (EOFError, zlib.error) as exc:
+        raise DictBuildError(f"{url}: {exc}") from exc
+    finally:
+        for t in tmps.values():
+            t.unlink(missing_ok=True)
+    return written
+
+
+def slim_wikt_file(path, targets: dict, progress=lambda msg: None) -> dict:
+    """Same as download_wikt_slim, from a Wiktextract JSONL you already have (plain or .gz): the raw dump of the whole
+    English Wiktionary works, one pass makes the files of every language in `targets`."""
+    tmps = {c: Path(d).with_name(Path(d).name + ".part") for c, d in targets.items()}
+    for d in targets.values():
+        Path(d).parent.mkdir(parents=True, exist_ok=True)
+    try:
+        with (gzip.open(path, "rb") if str(path).endswith(".gz") else open(path, "rb")) as f:
+            written = slim_wikt_stream(f, tmps, progress)
+        empty = [c for c, n in written.items() if n == 0]
+        if empty:
+            raise DictBuildError(f"{path}: no entries for language {', '.join(empty)} in this file.")
+        for c, d in targets.items():
+            os.replace(tmps[c], d)
+    except _READ_ERRORS as exc:
+        raise _damaged("Wiktionary", path, exc) from exc
+    finally:
+        for t in tmps.values():
+            t.unlink(missing_ok=True)
+    return written
+
+
+def _unique_specs(langs) -> list:
+    out, seen = [], set()
+    for lang in langs:
+        for sp in lang.sources:
+            if sp.key not in seen:
+                seen.add(sp.key)
+                out.append(sp)
+    return out
+
+
+def download_sources(directory, *, mirror: str = "", upstream_only: bool = False, force: bool = False, only=None,
+                     progress=lambda msg: None, langs=None, wikt_raw=None) -> dict:
+    """Fetch the source files of the given languages (default: Japanese) into `directory` under the names the importer
+    looks for. For each file the mirror is tried first (unless upstream_only), then the original source(s). A file is
+    kept only when validate_source accepts it. only = source keys or groups to fetch (default: all).
+    wikt_raw = a Wiktextract JSONL you already have: German / French files are made from it instead of downloaded.
+    Returns {source key: "downloaded" | "present" | error text}."""
+    directory = Path(directory)
+    langs = list(langs or [JAPANESE])
     wanted = {o.lower() for o in only} if only else None
-    present = find_sources(JAPANESE, directory)
+    present = {}
+    for lang in langs:
+        present.update({k: v for k, v in find_sources(lang, directory).items() if v})
     mirror = "" if upstream_only else mirror_url(mirror)
     results: dict = {}
-    for spec in JAPANESE.sources:
+    wikt_todo: dict = {}
+    for spec in _unique_specs(langs):
         if wanted and spec.key.lower() not in wanted and spec.group.lower() not in wanted:
             continue
-        if present[spec.key] and not force:
+        if present.get(spec.key) and not force:
             results[spec.key] = "present"
             progress(f"{spec.label}: already in {directory} ({present[spec.key].name}), skipped (use --force to fetch again)")
             continue
-        name = spec.url.rsplit("/", 1)[-1]                          # JMdict_e.gz, jpn_sentences.tsv.bz2 ...
-        urls = ([mirror + name] if mirror else []) + [spec.url]
+        name = spec.asset_name
+        dest = directory / name
+        if spec.transform == "wikt" and wikt_raw:
+            wikt_todo[spec.code] = (spec, dest)
+            continue
+        urls = ([mirror + name] if mirror else []) + [spec.url, *spec.fallback_urls]
         errors = []
         for url in urls:
             progress(f"{spec.label}: {url}")
-            dest = directory / name
+            from_mirror = bool(mirror) and url.startswith(mirror)
             try:
-                download_file(url, dest, progress)
+                if spec.transform == "wikt" and not from_mirror:
+                    if url == KAIKKI_RAW:
+                        progress("    (this is the dump of the whole English Wiktionary, about 3 GB; only "
+                                 f"{spec.code} is kept. It can take a while)")
+                    download_wikt_slim(url, {spec.code: dest}, progress)
+                else:
+                    download_file(url, dest, progress)
                 validate_source(spec.key, dest)
             except DictBuildError as exc:
                 dest.unlink(missing_ok=True)
@@ -2077,70 +2982,144 @@ def download_sources(directory, *, mirror: str = "", upstream_only: bool = False
             break
         else:
             results[spec.key] = " | ".join(errors)
+    if wikt_todo:
+        progress(f"Reading {wikt_raw} for: " + ", ".join(wikt_todo))
+        try:
+            slim_wikt_file(wikt_raw, {c: d for c, (_sp, d) in wikt_todo.items()}, progress)
+            for c, (spec, dest) in wikt_todo.items():
+                validate_source(spec.key, dest)
+                results[spec.key] = "downloaded"
+                progress(f"    saved {dest} ({dest.stat().st_size:,} bytes)")
+        except (DictBuildError, OSError) as exc:
+            for c, (spec, dest) in wikt_todo.items():
+                dest.unlink(missing_ok=True)
+                results[spec.key] = str(exc)
     return results
+
+
+HINT_NAMES = (("japanese", "ja"), ("chinese", "zh"), ("mandarin", "zh"), ("german", "de"), ("french", "fr"))
+
+
+def language_for_text(text: str, current: str = DEFAULT_LANGUAGE, hint: str = "") -> str:
+    """Which dictionary a Lookup of `text` should open. `hint` is the language the user set for the text in the app
+    ('German', 'Chinese (Simplified)' ...); without a usable hint the script decides (kana = Japanese). Latin text keeps
+    the current dictionary, Han text keeps Japanese or Chinese, whichever is open."""
+    h = (hint or "").strip().lower()
+    for name, lid in HINT_NAMES:
+        if name in h:
+            return lid
+    if any(is_kana(c) for c in text):
+        return "ja"
+    if any(is_han(c) for c in text):
+        return current if current in ("ja", "zh") else "ja"
+    return current if current in LANGUAGES else DEFAULT_LANGUAGE
+
+
+def _pick_languages(names, default=("ja",)) -> list:
+    names = [n.lower() for n in (names or default)]
+    if "all" in names:
+        return list(LANGUAGES.values())
+    unknown = [n for n in names if n not in LANGUAGES]
+    if unknown:
+        raise ValueError(f"Unknown language: {', '.join(unknown)}. Choose from: {', '.join(LANGUAGES)} or all")
+    return [LANGUAGES[n] for n in dict.fromkeys(names)]
 
 
 def download_main(argv) -> int:
     ap = argparse.ArgumentParser(prog="ocr_dict.py download", description="Download the dictionary source files "
-                                 "(JMdict, KANJIDIC2, Tatoeba) into the source folder.")
+                                 "(JMdict, KANJIDIC2, CC-CEDICT, Wiktionary, Tatoeba, word frequencies) into the source folder.")
+    ap.add_argument("--lang", nargs="+", metavar="LANG", help="ja (default), zh, de, fr, or all")
     ap.add_argument("--dir", help="folder to save into (default: data/dictionary or $OCR_SCANNER_DICT_DIR)")
     ap.add_argument("--mirror", help="base URL of your own copies (default: DATA_MIRROR in this file or $OCR_SCANNER_DATA_URL)")
     ap.add_argument("--upstream", action="store_true", help="ignore the mirror and use the original sources only "
                     "(what you run to collect the files you then upload to your own repository)")
     ap.add_argument("--force", action="store_true", help="download again even when the file is already there")
-    ap.add_argument("--only", nargs="+", metavar="NAME", help="only these sources or groups: jmdict kanjidic tatoeba "
-                    "(or tatoeba_jpn, tatoeba_eng, tatoeba_links)")
+    ap.add_argument("--only", nargs="+", metavar="NAME", help="only these sources or groups, for example: jmdict kanjidic "
+                    "tatoeba cedict wikt freq (or one source key such as tatoeba_deu)")
+    ap.add_argument("--wikt-raw", metavar="FILE", help="a Wiktextract JSONL you downloaded yourself (the raw dump "
+                    "raw-wiktextract-data.jsonl.gz of the English Wiktionary works): German / French files are made from it")
     a = ap.parse_args(argv)
+    try:
+        langs = _pick_languages(a.lang)
+    except ValueError as exc:
+        log(str(exc))
+        return 2
     directory = Path(a.dir).expanduser() if a.dir else source_dir()
     if a.only:
-        known = {x for s in JAPANESE.sources for x in (s.key, s.group)}
+        known = {x for sp in _unique_specs(langs) for x in (sp.key, sp.group)}
         unknown = [o for o in a.only if o.lower() not in known]
         if unknown:
             log(f"Unknown source name: {', '.join(unknown)}. Choose from: {', '.join(sorted(known))}")
             return 2
+    if a.wikt_raw and not Path(a.wikt_raw).expanduser().is_file():
+        log(f"--wikt-raw: {a.wikt_raw} is not a file.")
+        return 2
     where = "the original sources" if a.upstream or not mirror_url(a.mirror) else f"{mirror_url(a.mirror)} (then the original sources)"
     log(f"Saving into {directory}\nUsing {where}\n")
-    results = download_sources(directory, mirror=a.mirror or "", upstream_only=a.upstream, force=a.force, only=a.only, progress=log)
+    results = download_sources(directory, mirror=a.mirror or "", upstream_only=a.upstream, force=a.force, only=a.only, progress=log,
+                               langs=langs, wikt_raw=Path(a.wikt_raw).expanduser() if a.wikt_raw else None)
     failed = {k: v for k, v in results.items() if v not in ("downloaded", "present")}
+    if JAPANESE in langs and not a.upstream and not GRAMMAR_FILE.is_file():
+        grammar_cache = directory / "grammar_jlpt.csv"
+        if a.force or not grammar_cache.is_file():
+            try:
+                download_grammar_file(directory, mirror=a.mirror or "", progress=log)
+                log(f"JLPT grammar list saved to {grammar_cache}")
+            except (DictBuildError, OSError) as exc:
+                failed["grammar_jlpt"] = str(exc)
+        else:
+            log(f"JLPT grammar list already in {directory}, skipped (use --force to fetch again)")
     if failed:
         log("\nNot downloaded:")
         for k, v in failed.items():
             log(f"  {k}: {v}")
         return 1
-    log("\nDone. Now build the dictionary with:  python ocr_dict.py")
+    log("\nDone. Now build the dictionary with:  " + "   ".join(build_command(lg) for lg in langs))
     return 0
 
 
-def main(argv=None) -> int:
-    argv = list(sys.argv[1:] if argv is None else argv)
-    if argv and argv[0] == "download":
-        return download_main(argv[1:])
-    if argv and argv[0] == "build":                    # "python ocr_dict.py build" is the same as "python ocr_dict.py"
-        argv = argv[1:]
-    ap = argparse.ArgumentParser(prog="ocr_dict.py", description="Build the Japanese dictionary (JMdict, KANJIDIC2, Tatoeba).",
-                                 epilog="With no source options, the files in the source folder are detected automatically. Get the files first with:  python ocr_dict.py download")
-    ap.add_argument("--out", help="dictionary file to write (default: the app's dictionary file)")
-    ap.add_argument("--source-dir", help="folder with the downloaded files (default: data/dictionary or $OCR_SCANNER_DICT_DIR)")
-    ap.add_argument("--jmdict", help="JMdict_e (.gz, .bz2 or plain XML)")
-    ap.add_argument("--kanjidic", help="kanjidic2.xml (.gz, .bz2 or plain)")
-    ap.add_argument("--tatoeba-jpn", help="jpn_sentences.tsv")
-    ap.add_argument("--tatoeba-eng", help="eng_sentences.tsv")
-    ap.add_argument("--tatoeba-links", help="jpn-eng_links.tsv (two columns of sentence ids)")
-    ap.add_argument("--grammar", help="grammar list: a JLPT CSV (replaces data/grammar_jlpt.csv) or a JSON file of extra points")
-    ap.add_argument("--sample", action="store_true", help="build only the small bundled sample")
-    ap.add_argument("--check", action="store_true", help="report whether the installed dictionary is valid, complete and current")
-    for old in ("--jlpt-vocab", "--jlpt-kanji"):
-        ap.add_argument(old, help=argparse.SUPPRESS)           # JLPT lists are no longer used; accepted and ignored
-    a = ap.parse_args(argv)
+def _parse_src(items) -> dict:
+    out = {}
+    for it in items or []:
+        key, _, path = it.partition("=")
+        if not path:
+            raise DictBuildError(f"--src needs KEY=FILE, got {it!r}. Keys: {', '.join(SOURCES)}")
+        out[key.strip()] = Path(path).expanduser()
+    return out
 
-    for old, val in (("--jlpt-vocab", a.jlpt_vocab), ("--jlpt-kanji", a.jlpt_kanji)):
-        if val:
-            log(f"Note: {old} is ignored. JLPT levels are not used any more.")
-    directory = Path(a.source_dir).expanduser() if a.source_dir else source_dir()
-    out = Path(a.out).expanduser() if a.out else default_paths()[0]
-    if a.check:
-        return report_check(out, directory)
 
+def _build_cli_other(lang, a, directory: Path, out: Path) -> int:
+    explicit = _parse_src(a.src)
+    if explicit:
+        srcs = explicit
+    elif a.sample:
+        srcs = {}
+    else:
+        found = find_sources(lang, directory)
+        for line in detection_report(found, directory, lang):
+            log(line)
+        srcs = found
+        if not any(srcs.values()):
+            log(f"\nNo source files found. Download them with:  python ocr_dict.py download{lang.flag}   "
+                "or pass the files explicitly (see --help).")
+            return 1
+    try:
+        stats = build(out, lang=lang, sources=srcs, sample=a.sample, progress=log)
+    except (DictBuildError, OSError) as exc:
+        log(f"\nERROR: {exc}\nThe existing {lang.name} dictionary was not changed.")
+        return 1
+    log(f"\nDatabase: {stats['path']}")
+    log("Imported: " + _counts_line(stats, lang).replace(f", {stats.get('sentences', 0):,} sentences", f", {stats.get('sentences', 0):,} example sentences"))
+    skip = {k: v for k, v in stats.items() if k not in ("vocab", "phrase", "hanzi", "sentences", "path", "links") and v}
+    if skip:
+        log("Skipped: " + ", ".join(f"{k.replace('_', ' ')} {v:,}" for k, v in skip.items()))
+    need = [sp.key for sp in lang.sources if sp.group not in lang.optional_groups]
+    if not a.sample and not all(k in srcs and srcs[k] for k in need):
+        log("Note: the dictionary is incomplete (some sources were not imported). Run --check" + lang.flag + " for details.")
+    return 0
+
+
+def _build_cli_ja(a, directory: Path, out: Path) -> int:
     tat = (a.tatoeba_jpn, a.tatoeba_eng, a.tatoeba_links)
     explicit = any((a.jmdict, a.kanjidic, *tat))
     jm, kd = a.jmdict, a.kanjidic
@@ -2151,7 +3130,7 @@ def main(argv=None) -> int:
         jm, kd = found["jmdict"], found["kanjidic"]
         tat = (found["tatoeba_jpn"], found["tatoeba_eng"], found["tatoeba_links"])
         if not any((jm, kd, *tat)):
-            log("\nNo source files found. Download them with:  python ocr_dict.py download   "
+            log("\nNo source files found. Download them with:  python ocr_dict.py download --lang ja   "
                 "or pass the files explicitly (see --help).")
             return 1
     if any(tat) and not all(tat):
@@ -2171,9 +3150,65 @@ def main(argv=None) -> int:
     if skipped:
         log("Skipped: " + ", ".join(f"{k.replace('_', ' ')} {v:,}" for k, v in skipped.items()))
     if not a.sample and not (jm and kd and all(tat)):
-        log("Note: the dictionary is incomplete (some sources were not imported). Run --check for details.")
-    log("Restart the app, or press Reload in the Dictionary tab.")
+        log("Note: the dictionary is incomplete (some sources were not imported). Run --check --lang ja for details.")
     return 0
+
+
+def main(argv=None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv and argv[0] == "download":
+        return download_main(argv[1:])
+    if argv and argv[0] == "build":                    # "build" is an alias for the default build
+        argv = argv[1:]
+    ap = argparse.ArgumentParser(prog="ocr_dict.py", description="Build a dictionary: Japanese (JMdict, KANJIDIC2, Tatoeba), "
+                                 "Chinese (CC-CEDICT, Tatoeba), German or French (Wiktionary, Tatoeba).",
+                                 epilog="With no source options, the files in the source folder are detected automatically. "
+                                        "Get the files first with:  python ocr_dict.py download --lang ja (or specify other languages)")
+    ap.add_argument("--lang", nargs="+", metavar="LANG", help="ja (default), zh, de, fr, or all")
+    ap.add_argument("--out", help="dictionary file to write (default: the app's dictionary file)")
+    ap.add_argument("--source-dir", help="folder with the downloaded files (default: data/dictionary or $OCR_SCANNER_DICT_DIR)")
+    ap.add_argument("--jmdict", help="JMdict_e (.gz, .bz2 or plain XML)")
+    ap.add_argument("--kanjidic", help="kanjidic2.xml (.gz, .bz2 or plain)")
+    ap.add_argument("--tatoeba-jpn", help="jpn_sentences.tsv")
+    ap.add_argument("--tatoeba-eng", help="eng_sentences.tsv")
+    ap.add_argument("--tatoeba-links", help="jpn-eng_links.tsv (two columns of sentence ids)")
+    ap.add_argument("--src", action="append", metavar="KEY=FILE", help="a source file of zh / de / fr, for example "
+                    "--src cedict=cedict_ts.u8 (repeatable; keys: " + ", ".join(k for k in SOURCES if k not in
+                    ("jmdict", "kanjidic", "tatoeba_jpn", "tatoeba_links")) + ")")
+    ap.add_argument("--grammar", help="grammar list: a JLPT CSV (replaces data/grammar_jlpt.csv) or a JSON file of extra points")
+    ap.add_argument("--sample", action="store_true", help="build only the small bundled sample")
+    ap.add_argument("--check", action="store_true", help="report whether the installed dictionary is valid, complete and current")
+    for old in ("--jlpt-vocab", "--jlpt-kanji"):
+        ap.add_argument(old, help=argparse.SUPPRESS)           # JLPT lists are no longer used; accepted and ignored
+    a = ap.parse_args(argv)
+
+    for old, val in (("--jlpt-vocab", a.jlpt_vocab), ("--jlpt-kanji", a.jlpt_kanji)):
+        if val:
+            log(f"Note: {old} is ignored. JLPT levels are not used any more.")
+    try:
+        langs = _pick_languages(a.lang)
+    except ValueError as exc:
+        log(str(exc))
+        return 2
+    directory = Path(a.source_dir).expanduser() if a.source_dir else source_dir()
+    if len(langs) > 1 and (a.out or a.src or a.jmdict or a.kanjidic or a.tatoeba_jpn or a.tatoeba_eng or a.tatoeba_links):
+        log("--out and explicit source files need a single --lang.")
+        return 2
+    worst = 0
+    for lang in langs:
+        out = Path(a.out).expanduser() if a.out else default_paths(lang)[0]
+        if a.check:
+            rc = report_check(out, directory, lang)
+        elif lang.id == "ja":
+            rc = _build_cli_ja(a, directory, out)
+        else:
+            rc = _build_cli_other(lang, a, directory, out)
+        if rc == 0 and not a.check:
+            log("Restart the app, or press Reload in the Dictionary tab.")
+        worst = max(worst, rc)
+        if len(langs) > 1:
+            log("")
+    return worst
 
 
 if __name__ == "__main__":

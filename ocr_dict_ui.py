@@ -142,10 +142,11 @@ def _make_list(name: str) -> tuple:
 # --------------------------------------------------------------------------------------------------------------
 
 class DictionaryTab(QWidget):
-    def __init__(self, parent=None, loader=od.load_dictionary, language: str = od.DEFAULT_LANGUAGE):
+    def __init__(self, parent=None, loader=od.load_dictionary, language: str = od.DEFAULT_LANGUAGE, on_language_changed=None):
         super().__init__(parent)
         self._loader = loader
-        self.lang = od.LANGUAGES[language]
+        self._on_language_changed = on_language_changed
+        self.lang = od.LANGUAGES.get(language) or od.LANGUAGES[od.DEFAULT_LANGUAGE]
         self.dic = None
         self.state = None
         self.status = None
@@ -194,18 +195,10 @@ class DictionaryTab(QWidget):
         root.addLayout(bar)
 
         # VOCAB | GRAMMAR | KANJI -------------------------------------------------------------------------------
-        kinds = QHBoxLayout()
-        kinds.setSpacing(10)
+        self.kinds_layout = QHBoxLayout()           # filled per language by _rebuild_kind_buttons
+        self.kinds_layout.setSpacing(10)
         self.kind_btns = {}
-        for kind in od.KINDS:
-            b = QPushButton(od.KIND_LABELS[kind].upper())
-            b.setObjectName("kindBtn")
-            b.setCheckable(True)
-            b.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-            b.clicked.connect(lambda _c=False, k=kind: self.browse(k))
-            self.kind_btns[kind] = b
-            kinds.addWidget(b, 1)
-        root.addLayout(kinds)
+        root.addLayout(self.kinds_layout)
 
         # setup / status banner -------------------------------------------------------------------------------
         self.banner = QFrame()
@@ -251,6 +244,7 @@ class DictionaryTab(QWidget):
         for spec in od.LANGUAGES.values():
             self.chooser.addItem(spec.name, spec.id)
         self.chooser.setMinimumWidth(150)
+        self.chooser.setCurrentIndex(max(0, self.chooser.findData(self.lang.id)))
         self.chooser.currentIndexChanged.connect(self._language_changed)
         pick.addWidget(cap)
         pick.addWidget(self.chooser)
@@ -277,7 +271,59 @@ class DictionaryTab(QWidget):
             sc.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
             sc.activated.connect(fn)
 
+        self._rebuild_kind_buttons()
+        self._rebuild_alpha_bar()
         self._open()
+
+    # -- the parts that depend on the language ---------------------------------------------------------------------
+    @staticmethod
+    def _clear_layout(layout):
+        while layout.count():
+            item = layout.takeAt(0)
+            w = item.widget()
+            if w is not None:
+                w.setParent(None)
+                w.deleteLater()
+
+    def _rebuild_kind_buttons(self):
+        """VOCAB | GRAMMAR | KANJI for Japanese, VOCAB | HANZI for Chinese, VOCAB | PHRASES for German and French."""
+        self._clear_layout(self.kinds_layout)
+        self.kind_btns = {}
+        for kind in self.lang.kinds:
+            b = QPushButton(od.KIND_LABELS[kind].upper())
+            b.setObjectName("kindBtn")
+            b.setCheckable(True)
+            b.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+            b.clicked.connect(lambda _c=False, k=kind: self.browse(k))
+            self.kind_btns[kind] = b
+            self.kinds_layout.addWidget(b, 1)
+
+    def _rebuild_alpha_bar(self):
+        """Kana rows for Japanese, the letters A-Z (pinyin initials for Chinese) for the other languages."""
+        self._clear_layout(self.alpha_layout)
+        self.alpha_btns = {}
+        ja = self.lang.script == "ja"
+        keys = [(k, k) for k in od.row_ranges(self.lang)]
+        other = ("\u2026" if not ja else "A\u2013Z")
+        for key, label in [("", "All")] + keys + [(od.OTHER_ROW, other)]:
+            b = QPushButton(label)
+            b.setObjectName("alphaBtn")
+            b.setCheckable(True)
+            if not key:
+                tip = "All entries"
+            elif key == od.OTHER_ROW:
+                tip = "Not kana (Latin letters, digits, symbols)" if ja else "Digits, symbols and other scripts"
+            elif ja:
+                tip = f"Readings starting with the {key} row"
+            elif self.lang.script == "zh":
+                tip = f"Pinyin starting with {key}"
+            else:
+                tip = f"Words starting with {key}"
+            b.setToolTip(tip)
+            b.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+            b.clicked.connect(lambda _c=False, k=key: self._row_clicked(k))
+            self.alpha_btns[key] = b
+            self.alpha_layout.addWidget(b, 1)
 
     # -- building the pages ------------------------------------------------------------------------------------
     def _build_home(self) -> QWidget:
@@ -327,20 +373,10 @@ class DictionaryTab(QWidget):
         ll.addLayout(top)
 
         self.alpha_bar = QWidget()
-        ab = QHBoxLayout(self.alpha_bar)
-        ab.setContentsMargins(0, 0, 0, 0)
-        ab.setSpacing(3)
-        self.alpha_btns = {}
-        for key, label in [("", "All")] + [(k, k) for k in (r[0] for r in od.ALPHA_ROWS)] + [(od.OTHER_ROW, "A\u2013Z")]:
-            b = QPushButton(label)
-            b.setObjectName("alphaBtn")
-            b.setCheckable(True)
-            b.setToolTip("All entries" if not key else "Not kana (Latin letters, digits, symbols)" if key == od.OTHER_ROW
-                         else f"Readings starting with the {key} row")
-            b.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-            b.clicked.connect(lambda _c=False, k=key: self._row_clicked(k))
-            self.alpha_btns[key] = b
-            ab.addWidget(b, 1)
+        self.alpha_layout = QHBoxLayout(self.alpha_bar)
+        self.alpha_layout.setContentsMargins(0, 0, 0, 0)
+        self.alpha_layout.setSpacing(3)
+        self.alpha_btns = {}                         # filled per language by _rebuild_alpha_bar
         ll.addWidget(self.alpha_bar)
 
         self.empty_label = _muted("")
@@ -472,8 +508,26 @@ class DictionaryTab(QWidget):
     def _language_changed(self, _index: int):
         lang = od.LANGUAGES.get(self.chooser.currentData())
         if lang is not None and lang.id != self.lang.id:
-            self.lang = lang
-            self._open()
+            self.set_language(lang.id)
+
+    def set_language(self, language_id: str):
+        """Switch to another dictionary (the Choose dictionary box follows) and remember the choice."""
+        lang = od.LANGUAGES.get(language_id)
+        if lang is None:
+            return
+        if self.chooser.currentData() != lang.id:
+            self.chooser.blockSignals(True)
+            self.chooser.setCurrentIndex(max(0, self.chooser.findData(lang.id)))
+            self.chooser.blockSignals(False)
+        if lang.id == self.lang.id and self.dic is not None:
+            return
+        self.lang = lang
+        self.search.clear()
+        self._rebuild_kind_buttons()
+        self._rebuild_alpha_bar()
+        self._open()
+        if self._on_language_changed is not None:
+            self._on_language_changed(lang.id)
 
     def copy_command(self):
         QGuiApplication.clipboard().setText(self.banner_cmd.text())
@@ -497,7 +551,7 @@ class DictionaryTab(QWidget):
 
     def _search_edited(self, text: str):
         """With the \u3042 switch on, romaji typed into the box turns into kana (textEdited is not emitted by setText)."""
-        if not self.btn_kana.isChecked():
+        if self.lang.script != "ja" or not self.btn_kana.isChecked():
             return
         kana = romaji_to_kana(text)
         if kana != text:
@@ -507,6 +561,10 @@ class DictionaryTab(QWidget):
 
     def _set_placeholder(self):
         scope = self.state.scope if self.state else None
+        self.btn_kana.setVisible(self.lang.script == "ja")
+        if self.lang.script != "ja":
+            self.search.setPlaceholderText(self.lang.placeholder)
+            return
         if self.btn_kana.isChecked():
             self.search.setPlaceholderText("Type romaji, it becomes kana (taberu \u2192 \u305f\u3079\u308b), then press Enter")
         else:
@@ -515,12 +573,16 @@ class DictionaryTab(QWidget):
 
     def run_search(self):
         if self.state and self.search.text().strip():
-            if self.btn_kana.isChecked():                       # a last "n" becomes \u3093 now that typing is finished
+            if self.lang.script == "ja" and self.btn_kana.isChecked():     # a last "n" becomes \u3093 now that typing is finished
                 self.search.setText(romaji_to_kana(self.search.text(), final=True))
             self._render(self.state.search(self.search.text()))
 
-    def lookup(self, text: str):
-        """Entry point for the selection popup (Lookup)."""
+    def lookup(self, text: str, language_hint: str = ""):
+        """Entry point for the selection popup (Lookup). The dictionary follows the text: the language the user set for
+        it in the app ("German", "Chinese (Simplified)" ...), else its script."""
+        target = od.language_for_text(text, self.lang.id, language_hint)
+        if target != self.lang.id:
+            self.set_language(target)
         if self.state:
             self._render(self.state.lookup(text))
 
@@ -578,7 +640,7 @@ class DictionaryTab(QWidget):
             browsing = p.mode == "browse"
             self.list_title.setText(f"{v.title}   \u00b7   {v.total:,} {'entry' if v.total == 1 else 'entries'}")
             self.alpha_bar.setVisible(browsing)
-            self.common_box.setVisible(browsing and p.kind == "vocab")
+            self.common_box.setVisible(browsing and p.kind in self.lang.common_kinds and self.dic.has_common)
             self.common_box.setChecked(bool(p.common))
             self.jlpt_box.setVisible(browsing and p.kind == "grammar")
             self.jlpt_box.setCurrentIndex(max(0, self.jlpt_box.findData(p.jlpt or "")))
@@ -622,7 +684,7 @@ class DictionaryTab(QWidget):
                 ed.setText("")
                 ed.setEnabled(False)
             return
-        self.detail_head.setText(od.entry_html(e))
+        self.detail_head.setText(od.entry_html(e, self.lang))
         saved = self.dic.get_notes(e)
         for slot, ed in self.notes.items():
             ed.setEnabled(True)

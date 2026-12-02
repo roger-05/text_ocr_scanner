@@ -241,6 +241,7 @@ def default_config() -> dict:
         "hide_on_select": not is_wayland(),
         "max_side": 2560,
         "language": "Auto-detect",
+        "dictionary_language": "ja",
         "extra_prompt": "",
         "hotkeys": dict(HOTKEY_DEFAULTS),
         "active_provider": "local",

@@ -1,0 +1,218 @@
+{
+ "frequency": [
+  "我",
+  "你",
+  "的",
+  "是",
+  "好",
+  "你好",
+  "学校",
+  "吃",
+  "爱",
+  "中国"
+ ],
+ "cedict": [
+  {
+   "trad": "你好",
+   "simp": "你好",
+   "pinyin": "ni3 hao3",
+   "glosses": [
+    "hello",
+    "hi"
+   ],
+   "cl": []
+  },
+  {
+   "trad": "學校",
+   "simp": "学校",
+   "pinyin": "xue2 xiao4",
+   "glosses": [
+    "school"
+   ],
+   "cl": [
+    "所 (suǒ)"
+   ]
+  },
+  {
+   "trad": "吃",
+   "simp": "吃",
+   "pinyin": "chi1",
+   "glosses": [
+    "to eat",
+    "to consume"
+   ],
+   "cl": []
+  },
+  {
+   "trad": "好",
+   "simp": "好",
+   "pinyin": "hao3",
+   "glosses": [
+    "good",
+    "well",
+    "proper",
+    "(suffix indicating completion)"
+   ],
+   "cl": []
+  },
+  {
+   "trad": "好",
+   "simp": "好",
+   "pinyin": "hao4",
+   "glosses": [
+    "to be fond of",
+    "to have a tendency to"
+   ],
+   "cl": []
+  },
+  {
+   "trad": "愛",
+   "simp": "爱",
+   "pinyin": "ai4",
+   "glosses": [
+    "to love",
+    "to be fond of",
+    "to like"
+   ],
+   "cl": []
+  },
+  {
+   "trad": "中國",
+   "simp": "中国",
+   "pinyin": "Zhong1 guo2",
+   "glosses": [
+    "China"
+   ],
+   "cl": []
+  },
+  {
+   "trad": "書",
+   "simp": "书",
+   "pinyin": "shu1",
+   "glosses": [
+    "book",
+    "letter",
+    "document"
+   ],
+   "cl": [
+    "本 (běn)",
+    "册 (cè)"
+   ]
+  },
+  {
+   "trad": "朋友",
+   "simp": "朋友",
+   "pinyin": "peng2 you5",
+   "glosses": [
+    "friend"
+   ],
+   "cl": [
+    "个 (gè)"
+   ]
+  },
+  {
+   "trad": "女",
+   "simp": "女",
+   "pinyin": "nu:3",
+   "glosses": [
+    "female",
+    "woman",
+    "daughter"
+   ],
+   "cl": []
+  },
+  {
+   "trad": "女兒",
+   "simp": "女儿",
+   "pinyin": "nu:3 er2",
+   "glosses": [
+    "daughter"
+   ],
+   "cl": [
+    "个 (gè)"
+   ]
+  },
+  {
+   "trad": "喜歡",
+   "simp": "喜欢",
+   "pinyin": "xi3 huan5",
+   "glosses": [
+    "to like",
+    "to be fond of"
+   ],
+   "cl": []
+  },
+  {
+   "trad": "我",
+   "simp": "我",
+   "pinyin": "wo3",
+   "glosses": [
+    "I",
+    "me",
+    "my"
+   ],
+   "cl": []
+  },
+  {
+   "trad": "你",
+   "simp": "你",
+   "pinyin": "ni3",
+   "glosses": [
+    "you (informal, as opposed to polite 您[nin2])"
+   ],
+   "cl": []
+  },
+  {
+   "trad": "謝謝",
+   "simp": "谢谢",
+   "pinyin": "xie4 xie5",
+   "glosses": [
+    "to thank",
+    "thanks"
+   ],
+   "cl": []
+  },
+  {
+   "trad": "蘋果",
+   "simp": "苹果",
+   "pinyin": "ping2 guo3",
+   "glosses": [
+    "apple"
+   ],
+   "cl": [
+    "个 (gè)"
+   ]
+  },
+  {
+   "trad": "西安",
+   "simp": "西安",
+   "pinyin": "Xi1 an1",
+   "glosses": [
+    "Xi'an, subprovincial city and capital of Shaanxi province 陕西 (Shǎn xī)"
+   ],
+   "cl": []
+  }
+ ],
+ "sentences": [
+  {
+   "ja": "我喜欢吃苹果。",
+   "en": "I like eating apples."
+  },
+  {
+   "ja": "你好，我是老师。",
+   "en": "Hello, I am a teacher."
+  },
+  {
+   "ja": "他每天去学校。",
+   "en": "He goes to school every day."
+  },
+  {
+   "ja": "我爱中国。",
+   "en": "I love China."
+  },
+  {
+   "ja": "這本書很好。",
+   "en": "This book is very good."
+  }
+ ]
+}

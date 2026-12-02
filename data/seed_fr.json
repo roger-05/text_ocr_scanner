@@ -1,0 +1,285 @@
+{
+ "frequency": [
+  "je",
+  "le",
+  "la",
+  "de",
+  "maison",
+  "manger",
+  "école",
+  "être",
+  "avoir",
+  "bonjour"
+ ],
+ "wikt": [
+  {
+   "w": "maison",
+   "p": "noun",
+   "s": [
+    {
+     "g": [
+      "house"
+     ],
+     "t": []
+    },
+    {
+     "g": [
+      "home"
+     ],
+     "t": []
+    },
+    {
+     "g": [
+      "firm, company"
+     ],
+     "t": []
+    }
+   ],
+   "f": [
+    "maisons"
+   ],
+   "h": "maison f (plural maisons)",
+   "i": "/mɛ.zɔ̃/"
+  },
+  {
+   "w": "école",
+   "p": "noun",
+   "s": [
+    {
+     "g": [
+      "school"
+     ],
+     "t": []
+    }
+   ],
+   "f": [
+    "écoles"
+   ],
+   "h": "école f (plural écoles)",
+   "i": "/e.kɔl/"
+  },
+  {
+   "w": "manger",
+   "p": "verb",
+   "s": [
+    {
+     "g": [
+      "to eat"
+     ],
+     "t": []
+    }
+   ],
+   "f": [
+    "mange",
+    "manges",
+    "mangeons",
+    "mangez",
+    "mangent",
+    "mangé",
+    "mangeait"
+   ],
+   "h": "manger (first-group verb, auxiliary avoir)",
+   "i": "/mɑ̃.ʒe/"
+  },
+  {
+   "w": "mangeons",
+   "p": "verb",
+   "o": [
+    "manger"
+   ]
+  },
+  {
+   "w": "être",
+   "p": "verb",
+   "s": [
+    {
+     "g": [
+      "to be"
+     ],
+     "t": []
+    }
+   ],
+   "f": [
+    "suis",
+    "es",
+    "est",
+    "sommes",
+    "êtes",
+    "sont",
+    "été"
+   ],
+   "h": "être (irregular, auxiliary avoir)",
+   "i": "/ɛtʁ/"
+  },
+  {
+   "w": "chat",
+   "p": "noun",
+   "s": [
+    {
+     "g": [
+      "cat"
+     ],
+     "t": []
+    }
+   ],
+   "f": [
+    "chats",
+    "chatte"
+   ],
+   "h": "chat m (plural chats, feminine chatte)",
+   "i": "/ʃa/"
+  },
+  {
+   "w": "cœur",
+   "p": "noun",
+   "s": [
+    {
+     "g": [
+      "heart"
+     ],
+     "t": []
+    }
+   ],
+   "f": [
+    "cœurs"
+   ],
+   "h": "cœur m (plural cœurs)",
+   "i": "/kœʁ/"
+  },
+  {
+   "w": "beau",
+   "p": "adj",
+   "s": [
+    {
+     "g": [
+      "beautiful, handsome"
+     ],
+     "t": []
+    },
+    {
+     "g": [
+      "nice"
+     ],
+     "t": []
+    }
+   ],
+   "f": [
+    "belle",
+    "beaux",
+    "belles"
+   ],
+   "h": "beau (feminine belle, masculine plural beaux, feminine plural belles)",
+   "i": "/bo/"
+  },
+  {
+   "w": "bonjour",
+   "p": "intj",
+   "s": [
+    {
+     "g": [
+      "hello, good morning"
+     ],
+     "t": []
+    }
+   ],
+   "h": "bonjour",
+   "i": "/bɔ̃.ʒuʁ/"
+  },
+  {
+   "w": "Comment allez-vous ?",
+   "p": "phrase",
+   "s": [
+    {
+     "g": [
+      "How are you? (formal)"
+     ],
+     "t": []
+    }
+   ],
+   "h": "Comment allez-vous ?"
+  },
+  {
+   "w": "livre",
+   "p": "noun",
+   "s": [
+    {
+     "g": [
+      "book"
+     ],
+     "t": []
+    }
+   ],
+   "f": [
+    "livres"
+   ],
+   "h": "livre m (plural livres)",
+   "i": "/livʁ/"
+  },
+  {
+   "w": "livre",
+   "p": "noun",
+   "s": [
+    {
+     "g": [
+      "pound (unit of weight or currency)"
+     ],
+     "t": []
+    }
+   ],
+   "f": [
+    "livres"
+   ],
+   "h": "livre f (plural livres)",
+   "i": "/livʁ/"
+  },
+  {
+   "w": "garçon",
+   "p": "noun",
+   "s": [
+    {
+     "g": [
+      "boy"
+     ],
+     "t": []
+    },
+    {
+     "g": [
+      "waiter"
+     ],
+     "t": []
+    }
+   ],
+   "f": [
+    "garçons"
+   ],
+   "h": "garçon m (plural garçons)",
+   "i": "/ɡaʁ.sɔ̃/"
+  }
+ ],
+ "sentences": [
+  {
+   "ja": "La maison est grande.",
+   "en": "The house is big."
+  },
+  {
+   "ja": "Nous mangeons à la maison ce soir.",
+   "en": "We are eating at home tonight."
+  },
+  {
+   "ja": "Il va à l'école à pied.",
+   "en": "He walks to school."
+  },
+  {
+   "ja": "Les enfants mangent des pommes.",
+   "en": "The children eat apples."
+  },
+  {
+   "ja": "Le chat dort sur le canapé.",
+   "en": "The cat is sleeping on the couch."
+  },
+  {
+   "ja": "Elle a un livre intéressant.",
+   "en": "She has an interesting book."
+  }
+ ]
+}

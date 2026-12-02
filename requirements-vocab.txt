@@ -1,3 +1,9 @@
-# Optional: Japanese word-by-word mode in the Table Cleaner (pip install -r requirements-vocab.txt)
+# Japanese
 sudachipy>=0.6.8
 sudachidict_core
+
+# Chinese
+jieba>=0.42.1
+
+# German and French
+simplemma>=1.0.0

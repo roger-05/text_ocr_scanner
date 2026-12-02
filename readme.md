@@ -15,7 +15,7 @@ Read text from your screen with **offline local OCR** or free (and paid) AI APIs
 - **Background daemon**: recording, hotkeys and OCR keep running when the window is closed; autostart via a systemd user service (Linux) or a startup entry (Windows)
 - **Local OCR (offline)**: reads text on your computer. No API key, no upload, no rate limits. It scores every line and drops anything it is unsure of instead of guessing
 - **Table Cleaner**: turns a raw output file into a tidy Markdown table, one row per sentence (wrapped lines rejoined) or per word, repeats and noise removed, with an optional English translation column. See [Table Cleaner guide](docs/table_cleaner.md).
-- **Dictionary (Japanese, offline)**: search and browse vocabulary, grammar and kanji, with readings, meanings and example sentences. See the [Dictionary guide](docs/dictionary.md). Select text in Capture or the Table Cleaner preview and choose **Lookup** to jump straight to it.
+- **Dictionaries (Japanese, Chinese, German, French; offline)**: search and browse words, with readings, meanings, inflected forms and example sentences; Japanese also has grammar and kanji, Chinese has single-character (hanzi) entries. See the [Dictionary guide](docs/dictionary.md). Select text in Capture or the Table Cleaner preview and choose **Lookup** to jump straight to it.
 - **AI OCR**: optional cloud providers (Gemini, Groq, OpenRouter, Mistral, DeepSeek, Ollama or any OpenAI-compatible endpoint). Local OCR can serve as the automatic fallback when one fails
 
 ## Platform support
@@ -116,7 +116,7 @@ Use the **Table Cleaner** tab to turn an OCR output log into a Markdown table. C
 
 ## Dictionary
 
-The Dictionary tab lets you search and browse Japanese vocabulary, grammar, and kanji, with readings, meanings, and example sentences. Select text in Capture or in the Table Cleaner preview and choose **Lookup** to open a matching entry. For setup, download/build commands, search tips, data sources, and licensing notes, see the [Dictionary guide](docs/dictionary.md).
+The Dictionary tab lets you search and browse four offline dictionaries: Japanese (vocabulary, grammar, kanji), Chinese (words and hanzi, searchable by pinyin), German and French (any inflected form, with or without accents), each with meanings and example sentences. Choose the language under **Choose dictionary**. Select text in Capture or in the Table Cleaner preview and choose **Lookup**: it opens the dictionary of the language you set for the text. Build a dictionary with `python ocr_dict.py download --lang zh de fr` and then `python ocr_dict.py --lang zh de fr`. For setup, download/build commands, search tips, data sources, and licensing notes, see the [Dictionary guide](docs/dictionary.md).
 
 
 ## Capture modes
@@ -219,7 +219,8 @@ See [COMPATIBILITY.md](docs/COMPATIBILITY.md)
 ### 5. Ideas 
 - [x] Table Cleaner 
 - [x] Dictionary support for Japanese
-- [ ] DIctionary support for other languages
+- [x] Dictionary support for Chinese, German and French
+- [ ] Dictionary support for other languages (Korean, Russian, Spanish, Italian ...)
 - [x] Word lookup in dictionary
 - [ ] Flashcard creator (ANKI)
 

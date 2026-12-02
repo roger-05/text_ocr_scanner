@@ -1,0 +1,392 @@
+{
+ "_note": "Small built-in sample so the Dictionary tab works before the full data is imported (see ocr_dict.py and the README). Grammar points here are also added to every full import: no open grammar dataset exists.",
+ "vocab": [
+  {
+   "headword": "食べる",
+   "reading": "たべる",
+   "meaning": "to eat",
+   "pos": "verb-ichidan"
+  },
+  {
+   "headword": "水",
+   "reading": "みず",
+   "meaning": "water",
+   "pos": "noun"
+  },
+  {
+   "headword": "学校",
+   "reading": "がっこう",
+   "meaning": "school",
+   "pos": "noun"
+  },
+  {
+   "headword": "準備",
+   "reading": "じゅんび",
+   "meaning": "preparation; getting ready",
+   "pos": "noun, suru verb"
+  },
+  {
+   "headword": "経験",
+   "reading": "けいけん",
+   "meaning": "experience",
+   "pos": "noun, suru verb"
+  },
+  {
+   "headword": "約束",
+   "reading": "やくそく",
+   "meaning": "promise; appointment",
+   "pos": "noun, suru verb"
+  },
+  {
+   "headword": "結局",
+   "reading": "けっきょく",
+   "meaning": "in the end; after all",
+   "pos": "adverb"
+  },
+  {
+   "headword": "状況",
+   "reading": "じょうきょう",
+   "meaning": "situation; circumstances",
+   "pos": "noun"
+  },
+  {
+   "headword": "習慣",
+   "reading": "しゅうかん",
+   "meaning": "habit; custom",
+   "pos": "noun"
+  },
+  {
+   "headword": "影響",
+   "reading": "えいきょう",
+   "meaning": "influence; effect",
+   "pos": "noun, suru verb"
+  },
+  {
+   "headword": "維持",
+   "reading": "いじ",
+   "meaning": "maintenance; preservation",
+   "pos": "noun, suru verb"
+  },
+  {
+   "headword": "契約",
+   "reading": "けいやく",
+   "meaning": "contract; agreement",
+   "pos": "noun, suru verb"
+  },
+  {
+   "headword": "曖昧",
+   "reading": "あいまい",
+   "meaning": "vague; ambiguous",
+   "pos": "na-adjective"
+  },
+  {
+   "headword": "概念",
+   "reading": "がいねん",
+   "meaning": "concept; notion",
+   "pos": "noun"
+  },
+  {
+   "headword": "拘る",
+   "reading": "こだわる",
+   "meaning": "to be particular about; to stick to",
+   "pos": "verb-godan"
+  }
+ ],
+ "grammar": [
+  {
+   "headword": "〜たいです",
+   "reading": "たいです",
+   "meaning": "want to do (verb stem + たい)",
+   "connection": "Vます-stem + たい",
+   "key": [
+    "たい"
+   ]
+  },
+  {
+   "headword": "〜から",
+   "reading": "から",
+   "meaning": "because; since (gives a reason)",
+   "connection": "clause + から",
+   "key": [
+    "から"
+   ]
+  },
+  {
+   "headword": "〜ために",
+   "reading": "ために",
+   "meaning": "in order to; for the sake of",
+   "connection": "V-dict / N + の + ために",
+   "key": [
+    "ために"
+   ]
+  },
+  {
+   "headword": "〜ことがある",
+   "reading": "ことがある",
+   "meaning": "to have done (experience); there are times when",
+   "connection": "V-ta / V-dict + ことがある",
+   "key": [
+    "ことがある"
+   ]
+  },
+  {
+   "headword": "〜ばかり",
+   "reading": "ばかり",
+   "meaning": "nothing but; only; just (did)",
+   "connection": "N / V-te + ばかり",
+   "key": [
+    "ばかり"
+   ]
+  },
+  {
+   "headword": "〜ようになる",
+   "reading": "ようになる",
+   "meaning": "to come to be able to; to reach the state where",
+   "connection": "V-dict / V-nai + ようになる",
+   "key": [
+    "ようにな"
+   ]
+  },
+  {
+   "headword": "〜にもかかわらず",
+   "reading": "にもかかわらず",
+   "meaning": "in spite of; despite",
+   "connection": "N / V / Adj + にもかかわらず",
+   "key": [
+    "にもかかわらず"
+   ]
+  },
+  {
+   "headword": "〜わけではない",
+   "reading": "わけではない",
+   "meaning": "it does not mean that...",
+   "connection": "plain form + わけではない",
+   "key": [
+    "わけではない"
+   ]
+  },
+  {
+   "headword": "〜をもって",
+   "reading": "をもって",
+   "meaning": "with; by means of; as of (a date)",
+   "connection": "N + をもって",
+   "key": [
+    "をもって"
+   ]
+  },
+  {
+   "headword": "〜ざるを得ない",
+   "reading": "ざるをえない",
+   "meaning": "cannot help but; have no choice but to",
+   "connection": "V-nai (stem) + ざるを得ない",
+   "key": [
+    "ざるを得"
+   ]
+  }
+ ],
+ "kanji": [
+  {
+   "headword": "日",
+   "onyomi": "ニチ、ジツ",
+   "kunyomi": "ひ、か",
+   "meaning": "day; sun; Japan",
+   "strokes": 4
+  },
+  {
+   "headword": "水",
+   "onyomi": "スイ",
+   "kunyomi": "みず",
+   "meaning": "water",
+   "strokes": 4
+  },
+  {
+   "headword": "学",
+   "onyomi": "ガク",
+   "kunyomi": "まな.ぶ",
+   "meaning": "study; learning",
+   "strokes": 8
+  },
+  {
+   "headword": "買",
+   "onyomi": "バイ",
+   "kunyomi": "か.う",
+   "meaning": "buy",
+   "strokes": 12
+  },
+  {
+   "headword": "飲",
+   "onyomi": "イン",
+   "kunyomi": "の.む",
+   "meaning": "drink",
+   "strokes": 12
+  },
+  {
+   "headword": "教",
+   "onyomi": "キョウ",
+   "kunyomi": "おし.える",
+   "meaning": "teach; faith",
+   "strokes": 11
+  },
+  {
+   "headword": "結",
+   "onyomi": "ケツ",
+   "kunyomi": "むす.ぶ",
+   "meaning": "tie; bind; conclude",
+   "strokes": 12
+  },
+  {
+   "headword": "状",
+   "onyomi": "ジョウ",
+   "kunyomi": "",
+   "meaning": "form; condition; letter",
+   "strokes": 7
+  },
+  {
+   "headword": "習",
+   "onyomi": "シュウ",
+   "kunyomi": "なら.う",
+   "meaning": "learn",
+   "strokes": 11
+  },
+  {
+   "headword": "影",
+   "onyomi": "エイ",
+   "kunyomi": "かげ",
+   "meaning": "shadow; silhouette",
+   "strokes": 15
+  },
+  {
+   "headword": "維",
+   "onyomi": "イ",
+   "kunyomi": "",
+   "meaning": "fiber; rope; tie",
+   "strokes": 14
+  },
+  {
+   "headword": "契",
+   "onyomi": "ケイ",
+   "kunyomi": "ちぎ.る",
+   "meaning": "pledge; promise",
+   "strokes": 9
+  },
+  {
+   "headword": "曖",
+   "onyomi": "アイ",
+   "kunyomi": "",
+   "meaning": "obscure; dark",
+   "strokes": 17
+  },
+  {
+   "headword": "概",
+   "onyomi": "ガイ",
+   "kunyomi": "おおむ.ね",
+   "meaning": "approximate; general",
+   "strokes": 14
+  },
+  {
+   "headword": "拘",
+   "onyomi": "コウ",
+   "kunyomi": "かか.わる",
+   "meaning": "arrest; be concerned with",
+   "strokes": 8
+  }
+ ],
+ "sentences": [
+  {
+   "ja": "毎朝、パンを食べます。",
+   "en": "I eat bread every morning."
+  },
+  {
+   "ja": "寿司が食べたいです。",
+   "en": "I want to eat sushi."
+  },
+  {
+   "ja": "水を飲みたいです。",
+   "en": "I want to drink water."
+  },
+  {
+   "ja": "学校は九時に始まります。",
+   "en": "School starts at nine."
+  },
+  {
+   "ja": "日曜日は学校に行きません。",
+   "en": "I don't go to school on Sundays."
+  },
+  {
+   "ja": "時間がないから、急ぎましょう。",
+   "en": "Since there is no time, let's hurry."
+  },
+  {
+   "ja": "明日の準備はできましたか。",
+   "en": "Are you ready for tomorrow?"
+  },
+  {
+   "ja": "友達と会う約束をしました。",
+   "en": "I made a promise to meet a friend."
+  },
+  {
+   "ja": "本を買うために、お金をためている。",
+   "en": "I am saving money in order to buy a book."
+  },
+  {
+   "ja": "日本に行ったことがあります。",
+   "en": "I have been to Japan."
+  },
+  {
+   "ja": "結局、行かないことにしました。",
+   "en": "In the end, I decided not to go."
+  },
+  {
+   "ja": "今の状況はよくわかりません。",
+   "en": "I don't really understand the current situation."
+  },
+  {
+   "ja": "勉強ばかりしている。",
+   "en": "I do nothing but study."
+  },
+  {
+   "ja": "日本語が話せるようになりました。",
+   "en": "I have become able to speak Japanese."
+  },
+  {
+   "ja": "良い習慣を維持するのは大変だ。",
+   "en": "Maintaining good habits is hard."
+  },
+  {
+   "ja": "天気が悪いにもかかわらず、たくさんの人が来た。",
+   "en": "Despite the bad weather, many people came."
+  },
+  {
+   "ja": "何も食べないわけではない。",
+   "en": "It isn't that I eat nothing at all."
+  },
+  {
+   "ja": "雨の影響で試合は中止になった。",
+   "en": "The game was cancelled because of the rain."
+  },
+  {
+   "ja": "新しい契約にサインした。",
+   "en": "I signed the new contract."
+  },
+  {
+   "ja": "本日をもって営業を終了いたします。",
+   "en": "We will end business as of today."
+  },
+  {
+   "ja": "同意せざるを得ない。",
+   "en": "I have no choice but to agree."
+  },
+  {
+   "ja": "彼の答えはとても曖昧だった。",
+   "en": "His answer was very vague."
+  },
+  {
+   "ja": "新しい概念を理解するのは難しい。",
+   "en": "It is difficult to understand a new concept."
+  },
+  {
+   "ja": "彼は細かいことにこだわる。",
+   "en": "He is particular about details."
+  }
+ ]
+}

@@ -998,7 +998,8 @@ class MainWindow(QMainWindow):
         self.last_text.setReadOnly(True)
         self.last_text.setPlaceholderText("The last text that was read appears here.")
         self.last_text.setFixedHeight(96)
-        self._sel_last = attach_selection_popup(self.last_text, self.lookup_word, self.make_flashcard)
+        self._sel_last = attach_selection_popup(self.last_text, lambda t: self.lookup_word(t, self.d["language"]),
+                                                self.make_flashcard)
         c3.addWidget(self.last_text)
         self.log_view = QPlainTextEdit()
         self.log_view.setReadOnly(True)
@@ -1133,7 +1134,9 @@ class MainWindow(QMainWindow):
         self.clean_preview.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
         self.clean_preview.setPlaceholderText("A preview of the table appears here.")
         self.clean_preview.setMinimumHeight(220)
-        self._sel_clean = attach_selection_popup(self.clean_preview, self.lookup_word, self.make_flashcard)
+        self._sel_clean = attach_selection_popup(self.clean_preview,
+                                                 lambda t: self.lookup_word(t, self.clean_lang.currentText()),
+                                                 self.make_flashcard)
         cl.addWidget(self.clean_preview, 1)
         self.btn_clean_open = QPushButton("Open table")
         self.btn_clean_open.clicked.connect(self.open_clean_file)
@@ -1304,13 +1307,15 @@ class MainWindow(QMainWindow):
 
     # -- dictionary page
     def _build_dictionary_page(self):
-        self.dict_tab = DictionaryTab()
+        self.dict_tab = DictionaryTab(language=self.d.get("dictionary_language", "ja"),
+                                      on_language_changed=lambda lid: self.set_cfg("dictionary_language", lid))
         return self.dict_tab
 
-    def lookup_word(self, text: str):
-        """Selection popup -> Lookup: open the Dictionary tab on the selected text."""
+    def lookup_word(self, text: str, language: str = ""):
+        """Selection popup -> Lookup: open the Dictionary tab on the selected text, in the dictionary of the language the
+        text is written in (the Language setting of the page it was selected on, else the script of the text)."""
         self.show_page(PAGE_DICTIONARY)
-        self.dict_tab.lookup(text)
+        self.dict_tab.lookup(text, language)
 
     def make_flashcard(self, text: str):
         """Selection popup -> Make flashcard. Flashcards are not built yet; the popup button and this hook are ready."""

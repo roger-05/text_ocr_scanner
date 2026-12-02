@@ -1,0 +1,299 @@
+{
+ "frequency": [
+  "ich",
+  "und",
+  "die",
+  "das",
+  "nicht",
+  "ist",
+  "haus",
+  "gehen",
+  "essen",
+  "schule"
+ ],
+ "wikt": [
+  {
+   "w": "Haus",
+   "p": "noun",
+   "s": [
+    {
+     "g": [
+      "house, building"
+     ],
+     "t": []
+    },
+    {
+     "g": [
+      "home"
+     ],
+     "t": []
+    },
+    {
+     "g": [
+      "(in compounds) household"
+     ],
+     "t": []
+    }
+   ],
+   "f": [
+    "Hauses",
+    "Hause",
+    "Häuser",
+    "Häusern"
+   ],
+   "h": "Haus n (strong, genitive Hauses, plural Häuser)",
+   "i": "/haʊ̯s/"
+  },
+  {
+   "w": "gehen",
+   "p": "verb",
+   "s": [
+    {
+     "g": [
+      "to go; to walk"
+     ],
+     "t": []
+    },
+    {
+     "g": [
+      "to work, to function"
+     ],
+     "t": []
+    }
+   ],
+   "f": [
+    "gehe",
+    "gehst",
+    "geht",
+    "ging",
+    "gegangen",
+    "geh"
+   ],
+   "h": "gehen (strong, third-person singular present geht, past tense ging, past participle gegangen, auxiliary sein)",
+   "i": "/ˈɡeːən/"
+  },
+  {
+   "w": "ging",
+   "p": "verb",
+   "o": [
+    "gehen"
+   ]
+  },
+  {
+   "w": "Schule",
+   "p": "noun",
+   "s": [
+    {
+     "g": [
+      "school"
+     ],
+     "t": []
+    }
+   ],
+   "f": [
+    "Schulen"
+   ],
+   "h": "Schule f (genitive Schule, plural Schulen)",
+   "i": "/ˈʃuːlə/"
+  },
+  {
+   "w": "Essen",
+   "p": "noun",
+   "s": [
+    {
+     "g": [
+      "meal, food"
+     ],
+     "t": []
+    },
+    {
+     "g": [
+      "(the act of) eating"
+     ],
+     "t": []
+    }
+   ],
+   "f": [
+    "Essens"
+   ],
+   "h": "Essen n (strong, genitive Essens, plural Essen)",
+   "i": "/ˈɛsn̩/"
+  },
+  {
+   "w": "essen",
+   "p": "verb",
+   "s": [
+    {
+     "g": [
+      "to eat"
+     ],
+     "t": []
+    }
+   ],
+   "f": [
+    "esse",
+    "isst",
+    "aß",
+    "gegessen"
+   ],
+   "h": "essen (strong, third-person singular present isst, past tense aß, past participle gegessen, auxiliary haben)",
+   "i": "/ˈɛsn̩/"
+  },
+  {
+   "w": "schön",
+   "p": "adj",
+   "s": [
+    {
+     "g": [
+      "beautiful, pretty"
+     ],
+     "t": []
+    },
+    {
+     "g": [
+      "nice, lovely"
+     ],
+     "t": []
+    }
+   ],
+   "f": [
+    "schöner",
+    "schönsten"
+   ],
+   "h": "schön (comparative schöner, superlative am schönsten)",
+   "i": "/ʃøːn/"
+  },
+  {
+   "w": "schönes",
+   "p": "adj",
+   "o": [
+    "schön"
+   ]
+  },
+  {
+   "w": "Bank",
+   "p": "noun",
+   "s": [
+    {
+     "g": [
+      "bench"
+     ],
+     "t": []
+    }
+   ],
+   "f": [
+    "Bänke"
+   ],
+   "h": "Bank f (genitive Bank, plural Bänke)",
+   "i": "/baŋk/"
+  },
+  {
+   "w": "Bank",
+   "p": "noun",
+   "s": [
+    {
+     "g": [
+      "bank (financial institution)"
+     ],
+     "t": []
+    }
+   ],
+   "f": [
+    "Banken"
+   ],
+   "h": "Bank f (genitive Bank, plural Banken)",
+   "i": "/baŋk/"
+  },
+  {
+   "w": "Fuß",
+   "p": "noun",
+   "s": [
+    {
+     "g": [
+      "foot"
+     ],
+     "t": []
+    }
+   ],
+   "f": [
+    "Fußes",
+    "Füße",
+    "Füßen"
+   ],
+   "h": "Fuß m (strong, genitive Fußes, plural Füße)",
+   "i": "/fuːs/"
+  },
+  {
+   "w": "ich",
+   "p": "pron",
+   "s": [
+    {
+     "g": [
+      "I"
+     ],
+     "t": []
+    }
+   ],
+   "f": [
+    "meiner",
+    "mir",
+    "mich"
+   ],
+   "h": "ich",
+   "i": "/ɪç/"
+  },
+  {
+   "w": "Guten Tag",
+   "p": "phrase",
+   "s": [
+    {
+     "g": [
+      "hello, good day"
+     ],
+     "t": []
+    }
+   ],
+   "h": "Guten Tag",
+   "i": "/ˌɡuːtn̩ ˈtaːk/"
+  },
+  {
+   "w": "Aller Anfang ist schwer",
+   "p": "proverb",
+   "s": [
+    {
+     "g": [
+      "every beginning is difficult"
+     ],
+     "t": []
+    }
+   ],
+   "h": "Aller Anfang ist schwer"
+  }
+ ],
+ "sentences": [
+  {
+   "ja": "Das Haus ist sehr groß.",
+   "en": "The house is very big."
+  },
+  {
+   "ja": "Ich gehe jeden Tag zur Schule.",
+   "en": "I go to school every day."
+  },
+  {
+   "ja": "Gestern ging er früh nach Hause.",
+   "en": "Yesterday he went home early."
+  },
+  {
+   "ja": "Wir essen heute Abend im Restaurant.",
+   "en": "We are eating at a restaurant tonight."
+  },
+  {
+   "ja": "Die Häuser in dieser Straße sind alt.",
+   "en": "The houses on this street are old."
+  },
+  {
+   "ja": "Das Wetter ist heute schön.",
+   "en": "The weather is nice today."
+  }
+ ]
+}
