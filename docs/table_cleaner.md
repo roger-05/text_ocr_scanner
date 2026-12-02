@@ -2,7 +2,7 @@
 
 The Table Cleaner turns the OCR output log into a Markdown table. The log may contain repeated captures, noise, timestamps, and sentences split across wrapped lines. Cleaning creates a separate file; it never changes the original.
 
-## Use it
+## How to use it
 
 1. Open the **Table Cleaner** tab.
 2. Select the OCR output file to clean.

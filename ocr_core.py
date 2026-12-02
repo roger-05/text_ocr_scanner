@@ -24,7 +24,7 @@ from ocr_secrets import SecretStoreError, default_store
 
 APP_NAME = "OCR Scanner"
 APP_ID = "ocr-scanner"
-VERSION = "0.4"
+VERSION = "0.8"
 IS_WINDOWS = sys.platform.startswith("win")
 IS_MAC = sys.platform == "darwin"
 IS_LINUX = sys.platform.startswith("linux")

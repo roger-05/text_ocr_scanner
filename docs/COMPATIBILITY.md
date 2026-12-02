@@ -27,19 +27,20 @@ Each distribution is listed with its default desktop. Desktop specific behaviour
 
 Distribution is "any" unless stated: the code paths do not depend on the distribution.
 
-| Distribution | Desktop / compositor                              | Session | Global hotkeys | Background service | API key storage | OCR | Remarks  |
-| ------------ | ------------------------------------------------- | ------- | -------------- | ------------------ | --------------- | --- | -------- |
-| any          | Hyprland                                          | Wayland | ✅              | ✅                  | ✅               | ✅   | Works    |
-| any          | GNOME 48 or newer                                 | Wayland | ✅              | ✅                  | ✅               | ⚠️  |          |
-| any          | GNOME                                             | X11     | ✅              | ✅                  | ✅               | ✅   | Works    |
-| any          | KDE Plasma                                        | Wayland | ✅              | ✅                  | ✅               | ⚠️  |          |
-| any          | KDE Plasma                                        | X11     | ✅              | ✅                  | ✅               | ✅   | Works    |
-| any          | Xfce, MATE, Cinnamon, LXQt and other X11 desktops | X11     | ❔              | ❔                  | ❔               | ❔   | Untested |
-| any          | sway, other wlroots compositors                   | Wayland | ❔              | ❔                  | ❔               | ❔   | Untested |
+| Distribution | Desktop / compositor                              | Session | Global hotkeys | Background service | OCR | Remarks  |
+| ------------ | ------------------------------------------------- | ------- | -------------- | ------------------ | --- | -------- |
+| any          | Hyprland                                          | Wayland | ✅              | ✅                  | ✅   | Works    |
+| any          | GNOME 48 or newer                                 | Wayland | ✅              | ✅                  | ⚠️  |          |
+| any          | GNOME                                             | X11     | ✅              | ✅                  | ✅   | Works    |
+| any          | KDE Plasma                                        | Wayland | ✅              | ✅                  | ⚠️  |          |
+| any          | KDE Plasma                                        | X11     | ✅              | ✅                  | ✅   | Works    |
+| any          | Xfce, MATE, Cinnamon, LXQt and other X11 desktops | X11     | ❔              | ❔                  | ❔   | Untested |
+| any          | sway, other wlroots compositors                   | Wayland | ❔              | ❔                  | ❔   | Untested |
 
 
 ## Windows
 
-| OS              | Desktop       | Session | Global hotkeys | Background service | API key storage | Overall | Remarks  |
-| --------------- | ------------- | ------- | -------------- | ------------------ | --------------- | ------- | -------- |
-| Windows 10 / 11 | Windows shell | Windows | ❔              | ❔                  | ❔               | ❔       | Untested |
+| OS         | Global hotkeys | Background service | OCR | Overall | Remarks  |
+| ---------- | -------------- | ------------------ | --- | ------- | -------- |
+| Windows 10 | ❔              | ❔                  | ❔   | ❔       | Untested |
+| Windows 11 | ✅              | ✅                  | ✅   | ✅       | WORKS    |

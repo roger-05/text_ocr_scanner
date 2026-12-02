@@ -1,7 +1,14 @@
 @echo off
 cd /d "%~dp0"
-if not exist .venv ( py -3 -m venv .venv )
+
+if not exist .venv (
+    py -3.11 -m venv .venv
+)
+
 call .venv\Scripts\activate.bat
-pip install -r requirements.txt
-pip install pynput
+
+python -m pip install --upgrade pip
+python -m pip install -r requirements.txt
+python -m pip install pynput
+
 python ocr_scanner.py %*

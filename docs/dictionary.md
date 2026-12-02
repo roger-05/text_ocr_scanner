@@ -36,15 +36,13 @@ For Japanese, use `python ocr_dict.py download --lang ja` to get the source file
 
 The download saves source files into `data/dictionary/` (or the folder in `OCR_SCANNER_DICT_DIR`). For Japanese, it also fetches `grammar_jlpt.csv` from this repository's release mirror if the tracked copy is missing. Dictionary sources try the mirror first, then the original servers. Existing files are skipped; use `--force` to fetch them again. Downloads are checked before they are kept, so a wrong file, an HTML error page or a truncated download is rejected.
 
-| Language | Files (names in `data/dictionary/`) | Size |
-|---|---|---|
-| Japanese | `JMdict_e.gz`, `kanjidic2.xml.gz`, `jpn_sentences.tsv.bz2`, `jpn-eng_links.tsv.bz2` | small |
-| Chinese | `cedict_1_0_ts_utf-8_mdbg.txt.gz`, `cmn_sentences.tsv.bz2`, `cmn-eng_links.tsv.bz2`, `zh_cn_50k.txt` | about 6 MB |
-| German | `wikt-de.jsonl.gz`, `deu_sentences.tsv.bz2`, `deu-eng_links.tsv.bz2`, `de_50k.txt` | Wiktionary file tens of MB |
-| French | `wikt-fr.jsonl.gz`, `fra_sentences.tsv.bz2`, `fra-eng_links.tsv.bz2`, `fr_50k.txt` | Wiktionary file tens of MB |
-| all | `eng_sentences.tsv.bz2` (English sentences, shared by every language) | about 40 MB |
-
-The word frequency list is optional: without it a dictionary still works, but "Common only" is hidden and common words are not ranked first.
+| Language | Files (names in `data/dictionary/`)                                                                  | Size    |
+| -------- | ---------------------------------------------------------------------------------------------------- | ------- |
+| Japanese | `JMdict_e.gz`, `kanjidic2.xml.gz`, `jpn_sentences.tsv.bz2`, `jpn-eng_links.tsv.bz2`                  | 20~ MB  |
+| Chinese  | `cedict_1_0_ts_utf-8_mdbg.txt.gz`, `cmn_sentences.tsv.bz2`, `cmn-eng_links.tsv.bz2`, `zh_cn_50k.txt` | 5~ MB   |
+| German   | `wikt-de.jsonl.gz`, `deu_sentences.tsv.bz2`, `deu-eng_links.tsv.bz2`, `de_50k.txt`                   | 27~MB   |
+| French   | `wikt-fr.jsonl.gz`, `fra_sentences.tsv.bz2`, `fra-eng_links.tsv.bz2`, `fr_50k.txt`                   | 20~ MB  |
+| all      | `eng_sentences.tsv.bz2` (English sentences, shared by every language)                                | 300~ MB |
 
 Useful options:
 
@@ -75,16 +73,6 @@ The build validates the files, builds a new database, and replaces the current o
 
 Files: `dictionary.sqlite3` (Japanese), `dictionary_zh.sqlite3`, `dictionary_de.sqlite3`, `dictionary_fr.sqlite3`, in the app's config folder. Set `OCR_SCANNER_DICT_DB` (Japanese) or `OCR_SCANNER_DICT_DB_ZH`, `_DE`, `_FR` to use another location.
 
-## Publishing the source files to your own GitHub release
-
-The downloaded source files are not committed to the repository (`data/dictionary/` is git-ignored). They live in the `data` release; the workflow `.github/workflows/dictionary-data.yml` publishes them along with the tracked `data/grammar_jlpt.csv`. `ocr_dict.py download --lang ja` (or another language code) fetches dictionary sources from that release first (`DATA_MIRROR`) and falls back to the original servers.
-
-1. Push the code, including `.github/workflows/dictionary-data.yml`.
-2. On GitHub open **Actions**, choose **Dictionary data**, click **Run workflow**, leave `all` (or type `zh de fr`) and run it. German and French read 1-3 GB of Wiktionary data, so allow some time.
-3. When it is green, the `data` release holds the dictionary sources and JLPT grammar CSV. Done: nobody needs to download anything by hand.
-
-Run it again whenever you want fresh copies; the files in the release are replaced. If a source server is down, the other files are still uploaded and the run is marked failed; run it again later.
-
 ## Sources and licences
 
 | Data | Source | File(s) | Licence |
@@ -96,8 +84,4 @@ Run it again whenever you want fresh copies; the files in the release are replac
 | Example sentences and translations | [Tatoeba](https://tatoeba.org/downloads) contributors | `jpn_`, `cmn_`, `deu_`, `fra_sentences.tsv.bz2`, `eng_sentences.tsv.bz2`, `*-eng_links.tsv.bz2` | [CC BY 2.0 FR](https://tatoeba.org/terms_of_use); some sentences are CC0 |
 | Word frequencies (common-word marking) | [FrequencyWords](https://github.com/hermitdave/FrequencyWords) by hermitdave, from OpenSubtitles 2018 | `zh_cn_50k.txt`, `de_50k.txt`, `fr_50k.txt` | CC BY-SA 4.0 |
 
-The JLPT grammar CSV contains grammar expressions, romaji, and meanings. If the tracked copy is absent, `python ocr_dict.py download --lang ja` or the first full Japanese dictionary build fetches it from the `data` release. If the release cannot be reached, the build reports the download error rather than silently omitting the full grammar list. If you replace the CSV or redistribute it, make sure your copy's licence permits that use. The built-in samples are `data/seed_ja.json` (Japanese) and `data/seed_zh.json`, `seed_de.json`, and `seed_fr.json` (Chinese, German and French); the latter three are original text written for this project.
 
-## Not included
-
-Grammar lists exist for Japanese only (JLPT). The Chinese, German and French dictionaries have no grammar section. Korean, Russian, Spanish, Italian and other languages have no dictionary yet; the engine is built so that another language is one more entry in `LANGUAGES` plus a source parser.

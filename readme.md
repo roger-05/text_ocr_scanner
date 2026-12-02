@@ -31,7 +31,7 @@ Requires Python 3.9+ for the cloud providers. **Local OCR needs Python 3.11+** (
 sudo pacman -S grim slurp
 
 git clone https://github.com/roger-05/text_ocr_scanner
-cd text_ocr_scanner
+cd text_ocr_scanner-main
 ./run.sh          # Windows: run.bat
 ```
 
@@ -70,8 +70,10 @@ Local OCR finds each line of text in the image, reads it, and gives it a confide
 
 What it covers:
 
-- **Languages:** Japanese, Chinese (Simplified and Traditional), English, and Latin-script languages such as German, French, Spanish, Portuguese, Italian and Vietnamese. **Korean, Russian, Arabic, Hindi and Thai are not covered.** Use a cloud provider for those.
+- Local OCR covers Japanese, Chinese (Simplified and Traditional), English, German, French, Spanish, Portuguese, Italian and Vietnamese.
+- **Korean, Russian, Arabic, Hindi and Thai are not covered.** Use a cloud provider for those. (Support will be added later)
 - **Extra instructions** in Settings apply to cloud providers only. Local OCR reads exactly what is printed.
+
 
 ## Background daemon
 
@@ -132,16 +134,13 @@ Pressing **Escape** or right-click cancels a selection. A cancelled or too-small
 
 There are two different scan actions:
 
-| Action | Default key | `--trigger` | What it does |
-|---|---|---|---|
-| **Select a new region and scan** | `Ctrl+Alt+O` | `region` | Opens the selector, reads the area you drag once. The region is **not** stored |
-| **Scan current** | `Ctrl+Alt+S` | `current` | No selector. Region mode: reads the **stored** region. Full-screen mode: reads the configured monitor / all monitors. Works while recording is stopped and the window is unfocused or hidden. Duplicate filtering applies |
-| Start / stop recording | `Ctrl+Alt+R` | `toggle` | |
-| Pause / resume | `Ctrl+Alt+P` | `pause` | |
+| Action                           | Default key  | `--trigger` | What it does                                                                   |
+| -------------------------------- | ------------ | ----------- | ------------------------------------------------------------------------------ |
+| **Select a new region and scan** | `Ctrl+Alt+O` | `region`    | Opens the selector, reads the area you drag once. The region is **not** stored |
+| **Scan current**                 | `Ctrl+Alt+S` | `current`   | scans the currently selected region                                            |
+| Start / stop recording           | `Ctrl+Alt+R` | `toggle`    | starts / stop recording of the (entire screen / region)                        |
+| Pause / resume                   | `Ctrl+Alt+P` | `pause`     | pause / resume recording (entire screen / region)                              |
 
-The stored region is set with **Select region** on the Capture page (or when you start region recording without one). If region mode has no valid stored region, *Scan current* shows an error and does nothing else.
-
-Other triggers: `start`, `stop`, `show`, plus `resume` (resume only; `pause` toggles) and `status` / `shutdown`. All of them: `region`, `current`, `toggle`, `start`, `stop`, `pause`, `show`, `resume`, `status`, `shutdown`. The **daemon** must be running (`python ocr_daemon.py start`, or open the window once). `ocr_scanner.py --trigger ...` is unchanged and does not need Qt. If region mode has no valid stored region, `start` / `toggle` report an error instead of opening a selector (use *Select region* in the window first).
 
 ### Windows, X11
 
@@ -218,6 +217,7 @@ See [COMPATIBILITY.md](docs/COMPATIBILITY.md)
 
 ### 5. Ideas 
 - [x] Table Cleaner 
+- [x] Windows Support
 - [x] Dictionary support for Japanese
 - [x] Dictionary support for Chinese, German and French
 - [ ] Dictionary support for other languages (Korean, Russian, Spanish, Italian ...)
